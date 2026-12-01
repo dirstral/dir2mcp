@@ -478,6 +478,11 @@ var canonicalEmbedHostedByKind = map[Kind][]string{
 		"https://generativelanguage.googleapis.com/v1beta/openai", // OpenAI-compatible base the client derives it from
 	},
 	KindCohere: {"https://api.cohere.com"},
+	// Anthropic has no embed surface, so this entry never touches an embed
+	// identity. It serves the vision identity (SPEC §8.1.10), which reuses
+	// these rules: an unset base_url and the hosted endpoint (internal/anthropic
+	// defaultBaseURL) reach the same model and must not re-derive outputs.
+	KindAnthropic: {"https://api.anthropic.com"},
 }
 
 // NormalizeEmbedBaseURL renders the profile's embed base_url as the stable

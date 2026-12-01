@@ -1,8 +1,11 @@
 package tests
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/dirstral/dir2mcp/internal/anthropic"
+	"github.com/dirstral/dir2mcp/internal/gemini"
 	"github.com/dirstral/dir2mcp/internal/provider"
 )
 
@@ -69,5 +72,36 @@ func TestVisionIdentity0104(t *testing.T) {
 		if provider.VisionIdentity(p) == id {
 			t.Errorf("%s change did not change the identity", name)
 		}
+	}
+}
+
+// For a native kind, an unset base_url and the kind's hosted endpoint reach the
+// same model, so they give one vision identity. A proxy stays distinct. The
+// hosted value is read from each client, so a drift in a client default fails
+// here.
+func TestVisionIdentity0104_HostedDefaultEqualsUnset(t *testing.T) {
+	for _, tc := range []struct {
+		kind   provider.Kind
+		hosted string
+	}{
+		{provider.KindAnthropic, anthropic.NewClient("", "").BaseURL},
+		{provider.KindGemini, gemini.NewClient("", "").BaseURL},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			unset := provider.Profile{Name: "vl", Kind: tc.kind, VisionModel: "m"}
+			id := provider.VisionIdentity(unset)
+			for _, u := range []string{tc.hosted, tc.hosted + "/", strings.ToUpper(tc.hosted[:8]) + tc.hosted[8:]} {
+				p := unset
+				p.BaseURL = u
+				if got := provider.VisionIdentity(p); got != id {
+					t.Errorf("base_url %q: %q != unset %q", u, got, id)
+				}
+			}
+			proxy := unset
+			proxy.BaseURL = "https://llm-proxy.example.com"
+			if provider.VisionIdentity(proxy) == id {
+				t.Error("a proxy endpoint must stay in the identity")
+			}
+		})
 	}
 }
