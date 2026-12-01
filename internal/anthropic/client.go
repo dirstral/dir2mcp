@@ -61,6 +61,9 @@ type Client struct {
 	// DefaultChatModel is used when Generate is called and no model has
 	// been configured on the client.
 	DefaultChatModel string
+	// DefaultVisionModel is the model for image input (SPEC §8.1.10). It has
+	// no package default: a chat model is not assumed to read images.
+	DefaultVisionModel string
 	// temperatureRefused remembers, per model, that the endpoint rejects the
 	// temperature parameter by name. A fresh client sends temperature 0 on every
 	// generation; after one refusal (providerhttp.RefusesParam) it drops the
@@ -94,9 +97,11 @@ func NewClient(baseURL, apiKey string) *Client {
 	}
 }
 
+// generateMessage is one Messages API message. Content is a string for a text
+// prompt, or a []visionBlock for a vision request (SPEC §8.1.10).
 type generateMessage struct {
 	Role    string `json:"role"`
-	Content string `json:"content"`
+	Content any    `json:"content"`
 }
 
 type generateRequest struct {
@@ -151,7 +156,21 @@ func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
 	if chatModel == "" {
 		chatModel = DefaultChatModel
 	}
+	text, err := c.complete(ctx, chatModel, prompt)
+	if err != nil {
+		return "", err
+	}
+	if text == "" {
+		return "", &model.ProviderError{Code: "ANTHROPIC_FAILED", Message: "generation response had empty content", Retryable: false, StatusCode: http.StatusOK}
+	}
+	return text, nil
+}
 
+// complete sends one user message with content (a prompt string or vision
+// blocks) to {base}/v1/messages, with the client's retries and the temperature
+// fallback. It returns the trimmed text of the answer, which can be empty: the
+// caller decides if an empty answer is an error.
+func (c *Client) complete(ctx context.Context, chatModel string, content any) (string, error) {
 	maxRetries := c.MaxRetries
 	if maxRetries < 0 {
 		maxRetries = 0
@@ -168,14 +187,14 @@ func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
 				return "", err
 			}
 		}
-		text, err := c.generateOnce(ctx, chatModel, prompt, timeout)
+		text, err := c.generateOnce(ctx, chatModel, content, timeout)
 		if providerhttp.RefusesParam(err, "temperature") {
 			// Decided on THIS request's error, not on the flag: a concurrent
 			// worker may have recorded the refusal while this request was in
 			// flight, and this request still carried the parameter. The retry
 			// reads the flag when it builds its body.
 			c.temperatureRefused.Record(chatModel)
-			text, err = c.generateOnce(ctx, chatModel, prompt, timeout)
+			text, err = c.generateOnce(ctx, chatModel, content, timeout)
 		}
 		if err == nil {
 			return text, nil
@@ -189,11 +208,11 @@ func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
 	return "", lastErr
 }
 
-func (c *Client) generateOnce(ctx context.Context, chatModel, prompt string, timeout time.Duration) (string, error) {
+func (c *Client) generateOnce(ctx context.Context, chatModel string, content any, timeout time.Duration) (string, error) {
 	req := generateRequest{
 		Model:     chatModel,
 		MaxTokens: defaultMaxTokens,
-		Messages:  []generateMessage{{Role: "user", Content: prompt}},
+		Messages:  []generateMessage{{Role: "user", Content: content}},
 	}
 	if !c.temperatureRefused.Refused(chatModel) {
 		zero := 0.0
@@ -223,11 +242,7 @@ func (c *Client) generateOnce(ctx context.Context, chatModel, prompt string, tim
 	if u, ok := parsed.tokenUsage(); ok {
 		usage.Report(ctx, usage.StageGenerate, u)
 	}
-	text := strings.TrimSpace(contentToText(parsed))
-	if text == "" {
-		return "", &model.ProviderError{Code: "ANTHROPIC_FAILED", Message: "generation response had empty content", Retryable: false, StatusCode: resp.StatusCode}
-	}
-	return text, nil
+	return strings.TrimSpace(contentToText(parsed)), nil
 }
 
 // contentToText concatenates the text parts of an Anthropic Messages
