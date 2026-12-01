@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -69,5 +70,25 @@ func TestGenerateWithImages0104_EmptyAnswerAndBounds(t *testing.T) {
 	}
 	if _, err := c.Generate(context.Background(), "hi"); err == nil {
 		t.Fatal("Generate with an empty answer must still fail")
+	}
+}
+
+// A 200 body with no content array holds no answer: a provider error, not an
+// empty answer. An explicit empty array stays a valid empty answer.
+func TestGenerateWithImages0104_MissingContentIsMalformed(t *testing.T) {
+	for _, body := range []string{`null`, `{}`, `{"content":null}`} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			c := newClient(srv.URL)
+			c.DefaultVisionModel = "claude-vision"
+			_, err := c.GenerateWithImages(context.Background(), "describe", []model.Image{{MIME: "image/png", Data: []byte{1}}})
+			var pe *model.ProviderError
+			if !errors.As(err, &pe) || pe.Code != "ANTHROPIC_FAILED" || pe.Retryable {
+				t.Fatalf("err = %v, want a non-retryable ANTHROPIC_FAILED", err)
+			}
+		})
 	}
 }

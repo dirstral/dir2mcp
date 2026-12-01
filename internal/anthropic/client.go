@@ -242,6 +242,12 @@ func (c *Client) generateOnce(ctx context.Context, chatModel string, content any
 	if u, ok := parsed.tokenUsage(); ok {
 		usage.Report(ctx, usage.StageGenerate, u)
 	}
+	// A body of null or {}, or a null content, holds no answer at all:
+	// malformed. Only a content array, empty or not, is an answer, so an empty
+	// vision answer stays valid.
+	if parsed.Content == nil {
+		return "", &model.ProviderError{Code: "ANTHROPIC_FAILED", Message: "malformed generation response: no content array", Retryable: false, StatusCode: resp.StatusCode}
+	}
 	return strings.TrimSpace(contentToText(parsed)), nil
 }
 

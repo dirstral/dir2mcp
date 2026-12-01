@@ -39,20 +39,36 @@ func (c *Client) GenerateWithImages(ctx context.Context, prompt string, images [
 			Data:     base64.StdEncoding.EncodeToString(img.Data),
 		}})
 	}
-	body, err := json.Marshal(geminiGenerateRequest{Contents: []geminiContent{{Parts: parts}}})
-	if err != nil {
-		return "", &model.ProviderError{Code: "GEMINI_FAILED", Message: "failed to marshal vision request", Retryable: false, Cause: err}
-	}
 	timeout := c.GenerationTimeout
 	if timeout <= 0 {
 		timeout = defaultGenerationTimeout
 	}
 	return retryAudio(ctx, c, func() (string, error) {
-		return c.visionOnce(ctx, visionModel, body, timeout)
+		text, err := c.visionOnce(ctx, visionModel, parts, timeout)
+		if providerhttp.RefusesParam(err, "temperature") {
+			// The same per-model fallback as Generate: decided on this
+			// request's error, and the retry reads the flag when it builds
+			// its body.
+			c.temperatureRefused.Record(visionModel)
+			text, err = c.visionOnce(ctx, visionModel, parts, timeout)
+		}
+		return text, err
 	})
 }
 
-func (c *Client) visionOnce(ctx context.Context, visionModel string, body []byte, timeout time.Duration) (string, error) {
+// visionOnce sends one vision request. It pins temperature to zero, as
+// Generate does, so that a repeated derivation under the same identity does
+// not sample, unless this model refused the parameter before.
+func (c *Client) visionOnce(ctx context.Context, visionModel string, parts []geminiPart, timeout time.Duration) (string, error) {
+	req := geminiGenerateRequest{Contents: []geminiContent{{Parts: parts}}}
+	if !c.temperatureRefused.Refused(visionModel) {
+		zero := 0.0
+		req.GenerationConfig = &geminiGenerationConfig{Temperature: &zero}
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return "", &model.ProviderError{Code: "GEMINI_FAILED", Message: "failed to marshal vision request", Retryable: false, Cause: err}
+	}
 	resp, err := c.doNativeJSON(ctx, "/models/"+visionModel+":generateContent", body, timeout)
 	if err != nil {
 		return "", err

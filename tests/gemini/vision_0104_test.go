@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -96,5 +97,72 @@ func TestGenerateWithImages0104_RejectedBeforeSend(t *testing.T) {
 	}
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("a rejected request reached the server %d times", n)
+	}
+}
+
+// visionTempServer is a fake native endpoint that records, for each vision
+// request, whether it carried generationConfig.temperature and with what
+// value. With refuse set, it rejects a request that carries the parameter.
+type visionTempServer struct {
+	carried []bool
+	values  []float64
+	refuse  bool
+}
+
+func (v *visionTempServer) start(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gc, _ := body["generationConfig"].(map[string]any)
+		val, has := gc["temperature"]
+		v.carried = append(v.carried, has)
+		if f, ok := val.(float64); ok {
+			v.values = append(v.values, f)
+		}
+		if v.refuse && has {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unsupported value: temperature does not support 0 with this model.","param":"temperature"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"a red car"}]},"finishReason":"STOP"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func describeOnce(t *testing.T, c interface {
+	GenerateWithImages(context.Context, string, []model.Image) (string, error)
+}) {
+	t.Helper()
+	out, err := c.GenerateWithImages(context.Background(), "describe", []model.Image{{MIME: "image/png", Data: []byte{1}}})
+	if err != nil || out != "a red car" {
+		t.Fatalf("out = %q, err = %v", out, err)
+	}
+}
+
+// The vision request pins temperature to zero like Generate, so a repeated
+// derivation under the same identity does not sample.
+func TestGenerateWithImages0104_PinsTemperatureZero(t *testing.T) {
+	v := &visionTempServer{}
+	c := newClient(v.start(t).URL)
+	c.DefaultVisionModel = "gemini-vl"
+	describeOnce(t, c)
+	if len(v.carried) != 1 || !v.carried[0] || len(v.values) != 1 || v.values[0] != 0 {
+		t.Fatalf("carried = %v values = %v, want one request with temperature 0", v.carried, v.values)
+	}
+}
+
+// A model that refuses temperature gets one retry without it, and the client
+// remembers the refusal for that model.
+func TestGenerateWithImages0104_TemperatureRefusalFallback(t *testing.T) {
+	v := &visionTempServer{refuse: true}
+	c := newClient(v.start(t).URL)
+	c.DefaultVisionModel = "gemini-vl"
+	describeOnce(t, c)
+	describeOnce(t, c)
+	want := []bool{true, false, false}
+	if fmt.Sprint(v.carried) != fmt.Sprint(want) {
+		t.Fatalf("carried = %v, want %v (one refusal, one retry, then no temperature)", v.carried, want)
 	}
 }

@@ -1233,10 +1233,26 @@ func (c *Config) validateProviderKinds() error {
 // (vision is off), and so is a named profile with no credential: vision then
 // stays off, as for every optional capability.
 func (c *Config) validateVision() error {
-	if _, _, err := c.Providers().ResolveVision(); err != nil {
+	r := c.Providers()
+	_, ok, err := r.ResolveVision()
+	if err != nil || ok {
 		return err
 	}
-	return nil
+	// Vision is off. When a provider is named, Select already rejected an
+	// unknown profile and a kind that cannot serve vision, so the profile only
+	// has no credential. The vision model rule is static (SPEC §8.1.10): a
+	// binding with no known vision model is CONFIG_INVALID with or without a
+	// credential, so check it here too.
+	name := strings.TrimSpace(r.explicit(provider.CapVision))
+	if name == "" {
+		return nil
+	}
+	p, found := r.byName[name]
+	if !found {
+		return nil
+	}
+	_, err = r.withVisionModel(provider.CapVision, r.applyModelOverrides(provider.CapVision, p))
+	return err
 }
 
 // validateSTTLanguageProviders fails fast (CONFIG_INVALID) when a

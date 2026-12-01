@@ -1283,7 +1283,11 @@ model:
 - A vision model is required: `model.vision.model`, or the profile's
   `vision_model`. A chat model is not assumed to read images, and no built-in
   profile has a vision model. A provider with no known vision model, an unknown
-  profile, or a kind that cannot read images is `CONFIG_INVALID`.
+  profile, or a kind that cannot read images is `CONFIG_INVALID`, with or
+  without a credential.
+- A valid binding to a profile with no credential (for example `anthropic`
+  with no `ANTHROPIC_API_KEY`) leaves vision off. A step that needs vision then
+  reports that it is unavailable.
 - Each image goes inline (base64 JPEG or PNG), never by URL. One request holds
   at most 8 images of at most 4 MiB each after encoding.
 - `dir2mcp doctor` lists `vision` in its egress row, so a hosted vision provider

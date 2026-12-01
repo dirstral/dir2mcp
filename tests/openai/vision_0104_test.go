@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -122,5 +123,31 @@ func TestGenerateWithImages0104_ModelRejectsImages(t *testing.T) {
 	_, err := c.GenerateWithImages(context.Background(), "describe", []model.Image{{MIME: "image/png", Data: []byte{1}}})
 	if !asProviderErr(err, &pe) || pe.Retryable {
 		t.Fatalf("err = %v, want a non-retryable provider error", err)
+	}
+}
+
+// A 200 body whose message has no content, a null content or a content of
+// another shape holds no answer: a provider error, not an empty answer.
+func TestGenerateWithImages0104_MalformedContent(t *testing.T) {
+	for _, body := range []string{
+		`{"choices":[{}]}`,
+		`{"choices":[{"message":{}}]}`,
+		`{"choices":[{"message":{"content":null}}]}`,
+		`{"choices":[{"message":{"content":5}}]}`,
+		`{"choices":[{"message":{"content":{"unexpected":true}}}]}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			c := newClient(srv.URL)
+			c.DefaultVisionModel = "qwen-vl"
+			_, err := c.GenerateWithImages(context.Background(), "describe", []model.Image{{MIME: "image/png", Data: []byte{1}}})
+			var pe *model.ProviderError
+			if !errors.As(err, &pe) || pe.Code != "OPENAI_FAILED" || pe.Retryable {
+				t.Fatalf("err = %v, want a non-retryable OPENAI_FAILED", err)
+			}
+		})
 	}
 }

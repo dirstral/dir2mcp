@@ -653,6 +653,8 @@ type geminiSpeechConfig struct {
 type geminiGenerationConfig struct {
 	ResponseModalities []string            `json:"responseModalities,omitempty"`
 	SpeechConfig       *geminiSpeechConfig `json:"speechConfig,omitempty"`
+	// Temperature is nil when the request leaves sampling to the provider.
+	Temperature *float64 `json:"temperature,omitempty"`
 }
 
 type geminiGenerateRequest struct {

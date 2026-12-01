@@ -90,6 +90,22 @@ func TestVision0104_NoCredentialStaysOff(t *testing.T) {
 	}
 }
 
+// The vision model rule is static (SPEC §8.1.10): a named profile with no
+// known vision model is CONFIG_INVALID also when the profile has no credential.
+func TestVision0104_NoModelIsInvalidWithoutCredential(t *testing.T) {
+	clearVisionKeys(t)
+	for _, prov := range []string{"gemini", "anthropic"} {
+		t.Run(prov, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".dir2mcp.yaml")
+			writeFile(t, path, "version: 1\nmodel:\n  vision:\n    provider: "+prov+"\n")
+			_, err := config.LoadFile(path)
+			if err == nil || !strings.Contains(err.Error(), "CONFIG_INVALID") || !strings.Contains(err.Error(), "no vision model") {
+				t.Fatalf("err = %v, want CONFIG_INVALID about the vision model", err)
+			}
+		})
+	}
+}
+
 func TestVision0104_ConfigInvalid(t *testing.T) {
 	clearVisionKeys(t)
 	t.Setenv("GEMINI_API_KEY", "gk")

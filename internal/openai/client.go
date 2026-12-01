@@ -554,19 +554,25 @@ func (c *Client) generateOnceWithCapName(ctx context.Context, chatModel string, 
 	if len(parsed.Choices) == 0 {
 		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "generation response had no choices", Retryable: false, StatusCode: resp.StatusCode}
 	}
-	return strings.TrimSpace(contentToText(parsed.Choices[0].Message.Content)), nil
+	text, err := contentToText(parsed.Choices[0].Message.Content)
+	if err != nil {
+		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "malformed generation response: " + err.Error(), Retryable: false, StatusCode: resp.StatusCode}
+	}
+	return strings.TrimSpace(text), nil
 }
 
 // contentToText accepts either a plain string content or the OpenAI
 // structured content array ([{"type":"text","text":"..."}]) and returns
-// the concatenated text.
-func contentToText(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
+// the concatenated text. A missing or null content, or a content of any
+// other shape, is an error: it holds no answer, so it must not read as an
+// empty one.
+func contentToText(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", errors.New("the message has no content")
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		return s
+		return s, nil
 	}
 	var parts []struct {
 		Type string `json:"type"`
@@ -579,9 +585,9 @@ func contentToText(raw json.RawMessage) string {
 				b.WriteString(p.Text)
 			}
 		}
-		return b.String()
+		return b.String(), nil
 	}
-	return ""
+	return "", errors.New("the message content is neither a string nor an array of parts")
 }
 
 type transcriptionResponse struct {
