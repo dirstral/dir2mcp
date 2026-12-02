@@ -323,6 +323,11 @@ func (r *captionRun) captionShot(ctx context.Context, absPath string, sh shots.S
 	if err := model.ValidateVisionRequest(r.prompt, images); err != nil {
 		return "", err
 	}
+	// The decode can take a while. Another worker can stop the step in that
+	// time (a 401), or the daemon can stop: then no request is sent.
+	if ctx.Err() != nil || r.isStopped() {
+		return "", errCaptionsStopped
+	}
 	answer, err := r.gen.GenerateWithImages(ctx, r.prompt, images)
 	if err != nil {
 		return "", fmt.Errorf("vision request: %w", err)

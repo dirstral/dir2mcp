@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dirstral/dir2mcp/internal/config"
+	"gopkg.in/yaml.v3"
 )
 
 // SPEC §8.11.1 (spec 0.105.0): the media.captions keys, their defaults and
@@ -193,4 +194,41 @@ func captionsSaveAndLoad(t *testing.T, cfg config.Config) (config.Config, string
 		t.Fatalf("LoadFile: %v", err)
 	}
 	return got, string(raw)
+}
+
+// TestMediaCaptions0105_PromptRoundTripsAsValidYAML: a valid prompt can hold
+// YAML syntax. The snapshot must quote it, so the file is valid YAML, and it
+// must load back to the same prompt.
+func TestMediaCaptions0105_PromptRoundTripsAsValidYAML(t *testing.T) {
+	clearVisionKeys(t)
+	cfg, err := captionsLoad(t, "version: 1\n"+captionsVisionYAML+"media.shots.detector: ffmpeg\n")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	cfg.CaptionsEnabled = true
+	for _, prompt := range []string{
+		"Describe the shot: include visible text",
+		"Describe the shot #1 and the next",
+		`Say "wide" or 'close-up'`,
+		`Use a backslash \ and a literal \n here`,
+		"Line one.\nLine two: \"quoted\" # not a comment\n\tindented",
+		"- a list marker",
+		"{not: a map}",
+		"ends with a colon:",
+		"  edge spaces  ",
+	} {
+		p := prompt
+		cfg.CaptionsPrompt = &p
+		got, raw := captionsSaveAndLoad(t, cfg)
+		if got.CaptionsPrompt == nil || *got.CaptionsPrompt != prompt {
+			t.Fatalf("prompt %q loaded back as %v", prompt, got.CaptionsPrompt)
+		}
+		var doc map[string]any
+		if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("prompt %q: the snapshot is not valid YAML: %v", prompt, err)
+		}
+		if doc["media_captions_prompt"] != prompt {
+			t.Fatalf("prompt %q: a YAML reader reads %q", prompt, doc["media_captions_prompt"])
+		}
+	}
 }

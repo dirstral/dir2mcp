@@ -257,8 +257,13 @@ func assertCaptionHits(t *testing.T, hits []model.SearchHit) {
 	if len(hits) != 2 {
 		t.Fatalf("caption hits = %d, want 2", len(hits))
 	}
-	// The middle keyframe of [0,4000) is 2000; of [4000,10000) is 7000.
-	wantText := map[int]string{0: "A shot from frame 2000", 4000: "A shot from frame 7000"}
+	// The middle keyframe of [0,4000) is 2000; of [4000,10000) is 7000. Each
+	// hit must match one unused shot range, so a duplicate or a wrong range
+	// fails.
+	wantText := map[[2]int]string{
+		{0, 4000}:     "A shot from frame 2000",
+		{4000, 10000}: "A shot from frame 7000",
+	}
 	for _, h := range hits {
 		sp := h.Span
 		got := model.Span{Kind: sp.Kind, Derivation: sp.Derivation, Event: sp.Event,
@@ -268,9 +273,18 @@ func assertCaptionHits(t *testing.T, hits []model.SearchHit) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("caption span = %+v, want %+v", got, want)
 		}
-		if !strings.Contains(h.Snippet, wantText[sp.StartMS]) {
-			t.Fatalf("hit %d snippet = %q, want %q", sp.StartMS, h.Snippet, wantText[sp.StartMS])
+		key := [2]int{sp.StartMS, sp.EndMS}
+		text, ok := wantText[key]
+		if !ok {
+			t.Fatalf("hit [%d,%d) is not an expected shot, or it is a duplicate", sp.StartMS, sp.EndMS)
 		}
+		delete(wantText, key)
+		if !strings.Contains(h.Snippet, text) {
+			t.Fatalf("hit [%d,%d) snippet = %q, want %q", sp.StartMS, sp.EndMS, h.Snippet, text)
+		}
+	}
+	if len(wantText) != 0 {
+		t.Fatalf("no hit for the shots %v", wantText)
 	}
 }
 
@@ -471,6 +485,60 @@ func TestCaptions0105_SecretScreen(t *testing.T) {
 	}
 }
 
+// TestCaptions0105_NoRequestAfterAnotherWorkerStopped: a worker that is
+// still decoding frames when another worker gets a 401 must not send its
+// request once the decode ends.
+func TestCaptions0105_NoRequestAfterAnotherWorkerStopped(t *testing.T) {
+	t.Parallel()
+	r := newCaptionsRig(t)
+	var sent sync.Map
+	r.vis.answer = func(_ int, images []model.Image) (string, error) {
+		sent.Store(string(images[0].Data), true)
+		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "invalid api key", StatusCode: 401}
+	}
+	svc := r.service(t, captionsOpts{})
+	waitErr := make(chan error, 1)
+	svc.CaptionFrameFunc = func(ctx context.Context, _ string, atMS, _ int) ([]byte, error) {
+		if atMS == 7000 {
+			// Hold the second shot's decode until the 401 of the first
+			// shot stopped the step: the stop is logged after it is set.
+			waitErr <- waitForLog(ctx, r.logs, "shot captions stopped for the rest of this run")
+		}
+		return []byte(fmt.Sprintf("jpeg@%d", atMS)), nil
+	}
+	r.run(t, svc)
+	// When the second worker starts after the stop, it never decodes; that
+	// is also a correct outcome.
+	select {
+	case err := <-waitErr:
+		if err != nil {
+			t.Fatalf("the 401 was never observed: %v\n%s", err, r.logs.String())
+		}
+	default:
+	}
+	if _, ok := sent.Load("jpeg@7000"); ok || r.vis.count() != 1 {
+		t.Fatalf("vision calls = %d (second shot sent: %v), want only the first shot's request", r.vis.count(), ok)
+	}
+	if strings.Contains(r.logs.String(), "at shot 4000-10000 ms failed") {
+		t.Fatalf("a shot that was not requested is reported as a failure:\n%s", r.logs.String())
+	}
+}
+
+// waitForLog waits until logs holds want, or until ctx ends or 10 s pass.
+func waitForLog(ctx context.Context, logs *syncBuffer, want string) error {
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), want) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if time.Now().After(deadline) {
+			return errors.New("timed out")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return nil
+}
+
 func TestCaptions0105_UnauthorizedStopsAtOnce(t *testing.T) {
 	t.Parallel()
 	cuts := make([]int, 0, 19)
@@ -530,15 +598,20 @@ func TestCaptions0105_StopRuleStopsAtOnce(t *testing.T) {
 func observeBadRequests(t *testing.T, rule *captions.StopRule, n int) {
 	t.Helper()
 	for i := 1; i <= n; i++ {
-		if rule.Observe(captionBadRequest) != nil {
+		if rule.Observe(captionBadRequest) != nil || rule.Stopped() {
 			t.Fatalf("400 number %d stopped the step", i)
 		}
 	}
 }
 
+// specBadRequestStopAfter is the number of 400 failures in a row that SPEC
+// §8.11.6 names. It is written here as a literal, not read from the code
+// under test, so a change of the constant fails these tests.
+const specBadRequestStopAfter = 10
+
 func TestCaptions0105_StopRuleNeedsTenBadRequestsInARow(t *testing.T) {
 	var rule captions.StopRule
-	observeBadRequests(t, &rule, captions.BadRequestStopAfter-1)
+	observeBadRequests(t, &rule, specBadRequestStopAfter-1)
 	if rule.Observe(captionBadRequest) == nil || !rule.Stopped() {
 		t.Fatal("the tenth 400 in a row must stop the step")
 	}
@@ -547,7 +620,7 @@ func TestCaptions0105_StopRuleNeedsTenBadRequestsInARow(t *testing.T) {
 func TestCaptions0105_StopRuleSuccessResetsTheCount(t *testing.T) {
 	var rule captions.StopRule
 	for range 3 {
-		observeBadRequests(t, &rule, captions.BadRequestStopAfter-1)
+		observeBadRequests(t, &rule, specBadRequestStopAfter-1)
 		if rule.Observe(nil) != nil {
 			t.Fatal("a success stopped the step")
 		}
@@ -559,7 +632,7 @@ func TestCaptions0105_StopRuleSuccessResetsTheCount(t *testing.T) {
 
 func TestCaptions0105_StopRuleOtherErrorBreaksTheRow(t *testing.T) {
 	var rule captions.StopRule
-	observeBadRequests(t, &rule, captions.BadRequestStopAfter-1)
+	observeBadRequests(t, &rule, specBadRequestStopAfter-1)
 	if rule.Observe(&model.ProviderError{Code: "OPENAI_FAILED", StatusCode: 500}) != nil {
 		t.Fatal("a 500 stopped the step")
 	}
@@ -571,7 +644,7 @@ func TestCaptions0105_StopRuleOtherErrorBreaksTheRow(t *testing.T) {
 
 func TestCaptions0105_StopRuleIgnoresFailuresBeforeTheRequest(t *testing.T) {
 	var rule captions.StopRule
-	observeBadRequests(t, &rule, captions.BadRequestStopAfter-1)
+	observeBadRequests(t, &rule, specBadRequestStopAfter-1)
 	if rule.Observe(errors.New("decode the frame at 2000 ms: ffmpeg failed")) != nil || rule.Stopped() {
 		t.Fatal("a decode failure stopped the step")
 	}
@@ -582,7 +655,7 @@ func TestCaptions0105_StopRuleIgnoresFailuresBeforeTheRequest(t *testing.T) {
 
 func TestCaptions0105_StopRuleIgnoresErrorsWithNoStatus(t *testing.T) {
 	var rule captions.StopRule
-	observeBadRequests(t, &rule, captions.BadRequestStopAfter-1)
+	observeBadRequests(t, &rule, specBadRequestStopAfter-1)
 	// The adapter refused the request before it was sent, and a transport
 	// error got no answer: neither is a provider answer.
 	for _, err := range []error{
@@ -615,8 +688,8 @@ func TestCaptions0105_BadRequestsStopAfterTen(t *testing.T) {
 	}
 	r.run(t, r.service(t, captionsOpts{}))
 	got := r.vis.count()
-	if got < captions.BadRequestStopAfter || got > captions.BadRequestStopAfter+ingest.CaptionWorkers-1 {
-		t.Fatalf("vision calls = %d, want %d plus at most the requests in flight", got, captions.BadRequestStopAfter)
+	if got < specBadRequestStopAfter || got > specBadRequestStopAfter+ingest.CaptionWorkers-1 {
+		t.Fatalf("vision calls = %d, want %d plus at most the requests in flight", got, specBadRequestStopAfter)
 	}
 	if !strings.Contains(r.logs.String(), "requests in a row failed with status 400") {
 		t.Fatalf("the stop cause is not logged:\n%s", r.logs.String())

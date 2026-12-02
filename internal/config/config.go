@@ -3988,8 +3988,13 @@ func parseConfigYAML(raw []byte) (fileConfig, error) {
 // block, whose children legitimately never reach a scalar setter (#628), and
 // for a nested side-parsed key (isNestedSideParsedKey).
 func handleYAMLScalarValue(cfg *fileConfig, key, value string, collectUnknown bool) error {
+	// A double-quoted scalar has its escapes read by unquoteYAMLScalar, so
+	// `\n` there is already a line break and `\\n` stays a backslash and an
+	// n. A plain or single-quoted value keeps the older rule: `\n` is a line
+	// break.
+	doubleQuoted := isDoubleQuotedScalar(value)
 	value = unquoteYAMLScalar(value)
-	if strings.Contains(value, "\\n") {
+	if !doubleQuoted && strings.Contains(value, "\\n") {
 		value = strings.ReplaceAll(value, "\\n", "\n")
 	}
 	if isListConfigKey(key) {
@@ -5230,7 +5235,10 @@ func isListConfigKey(key string) bool {
 func marshalConfigYAML(cfg persistedConfig) ([]byte, error) {
 	var b strings.Builder
 	writeScalar := func(key, value string) {
-		value = strings.ReplaceAll(value, "\n", "\\n")
+		// A value that needs quotes is written as a YAML double-quoted
+		// scalar. strconv.Quote escapes a backslash, a double quote and a
+		// line break, and every escape it writes is also a YAML escape, so
+		// the file stays valid YAML and loads back to the same string.
 		if yamlScalarNeedsQuote(value) {
 			value = strconv.Quote(value)
 		}
@@ -5501,23 +5509,50 @@ func marshalConfigYAML(cfg persistedConfig) ([]byte, error) {
 }
 
 // yamlScalarNeedsQuote reports whether marshalConfigYAML must write value as a
-// double-quoted scalar so that the loader reads back the same string. A plain
-// value loses text when it holds a comment start (`#` at the start or after a
-// space or tab), loses edge whitespace to trimming, loses an opening quote to
-// unquoteYAMLScalar, or turns into a list when it opens with `[`. An empty
-// value stays plain.
+// double-quoted scalar, so that the file is valid YAML and the loader reads
+// back the same string. A plain value is unsafe when:
+//   - it holds a comment start (`#` at the start or after a space or tab);
+//   - it has edge whitespace, which the loader trims;
+//   - it holds a line break, a carriage return or a tab;
+//   - it holds a backslash, because the loader reads `\n` in a plain value
+//     as a line break;
+//   - it holds `: ` or ends with `:`, which YAML reads as a mapping;
+//   - it opens with a YAML indicator character, such as a quote, `[`, `{`,
+//     `&`, `*`, `!`, `|`, `>`, `%`, `@` or a backtick, or with `- `, `? ` or
+//     `: `.
+//
+// An empty value stays plain.
 func yamlScalarNeedsQuote(value string) bool {
 	if value == "" {
 		return false
 	}
-	if strings.TrimSpace(value) != value {
+	if strings.TrimSpace(value) != value || strings.ContainsAny(value, "\n\r\t\\") {
 		return true
 	}
-	switch value[0] {
-	case '#', '"', '\'', '[':
+	if strings.Contains(value, ": ") || strings.HasSuffix(value, ":") ||
+		strings.Contains(value, " #") {
 		return true
 	}
-	return strings.Contains(value, " #") || strings.Contains(value, "\t#")
+	if strings.ContainsRune("#\"'[]{}&*!|>%@`,", rune(value[0])) {
+		return true
+	}
+	for _, prefix := range []string{"- ", "? ", ": "} {
+		if strings.HasPrefix(value, prefix) {
+			return true
+		}
+	}
+	return value == "-" || value == "?"
+}
+
+// isDoubleQuotedScalar reports whether value is a double-quoted scalar that
+// unquoteYAMLScalar decodes with its escapes.
+func isDoubleQuotedScalar(value string) bool {
+	value = strings.TrimSpace(value)
+	if len(value) < 2 || !strings.HasPrefix(value, "\"") || !strings.HasSuffix(value, "\"") {
+		return false
+	}
+	_, err := strconv.Unquote(value)
+	return err == nil
 }
 
 // unquoteYAMLScalar trims value and strips matching single/double
