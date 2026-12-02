@@ -120,7 +120,9 @@ the reason. `dir2mcp down` stops the server; `up` resumes incrementally.
   reports whether any configured provider is a third-party host.
 - **Media and video.** Transcripts and recognized on-screen events become
   time-anchored, filterable annotations, so an answer can cite a moment and a
-  client can play exactly that moment.
+  client can play exactly that moment. Optional shot captions from a vision
+  model make what a video shows searchable too (off by default; see
+  [configuration](docs/configuration.md#shot-captions-mediacaptions)).
 
 ## Connect a client
 
