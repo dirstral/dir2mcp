@@ -64,8 +64,17 @@ func TestShotCaptions0105_KeyedStorage(t *testing.T) {
 			t.Fatalf("row %d = %+v, want %+v", i, got[i], want[i])
 		}
 	}
-	if other, err := st.ShotCaptions(ctx, doc.DocID, "c1", "id2"); err != nil || len(other) != 1 || other[0].Answer != "other identity" {
-		t.Fatalf("another identity = %+v (err %v)", other, err)
+	requireOneAnswer(t, st, doc.DocID, "c1", "id2", "other identity")
+	requireOneAnswer(t, st, doc.DocID, "c2", "id1", "other content")
+}
+
+// requireOneAnswer requires exactly one stored answer at [0,4000) under one
+// content and one identity.
+func requireOneAnswer(t *testing.T, st *store.SQLiteStore, docID int64, content, identity, answer string) {
+	t.Helper()
+	got, err := st.ShotCaptions(context.Background(), docID, content, identity)
+	if err != nil || len(got) != 1 || got[0].StartMS != 0 || got[0].EndMS != 4000 || got[0].Answer != answer {
+		t.Fatalf("(%s, %s) = %+v (err %v), want %q at [0,4000)", content, identity, got, err, answer)
 	}
 }
 

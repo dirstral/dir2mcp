@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/dirstral/dir2mcp/internal/index"
@@ -95,11 +96,12 @@ func TestCaptionFilters0105_AttributesSelectCaptions(t *testing.T) {
 
 func TestCaptionFilters0105_EventsAndSourcesNeverSelectCaptions(t *testing.T) {
 	svc := captionRetrievalService(t)
-	if got := captionSearchIDs(t, svc, model.SearchQuery{Events: []string{"appears"}}); got[1] || got[2] || !got[3] {
-		t.Fatalf("events=[appears] selected %v, want only the recognition hit", got)
+	onlyRecognition := map[uint64]bool{3: true}
+	if got := captionSearchIDs(t, svc, model.SearchQuery{Events: []string{"appears"}}); !reflect.DeepEqual(got, onlyRecognition) {
+		t.Fatalf("events=[appears] selected %v, want exactly the recognition hit {3}", got)
 	}
-	if got := captionSearchIDs(t, svc, model.SearchQuery{Sources: []string{"face"}}); got[1] || got[2] || !got[3] {
-		t.Fatalf("sources=[face] selected %v, want only the recognition hit", got)
+	if got := captionSearchIDs(t, svc, model.SearchQuery{Sources: []string{"face"}}); !reflect.DeepEqual(got, onlyRecognition) {
+		t.Fatalf("sources=[face] selected %v, want exactly the recognition hit {3}", got)
 	}
 	// With no filter every hit stays, so the filters above removed candidates
 	// rather than finding nothing.
