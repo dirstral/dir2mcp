@@ -6074,7 +6074,10 @@ func matchFilters(hit model.SearchHit, query model.SearchQuery) bool {
 	//
 	// On an `editorial` hit the requested entity ids are compared after the
 	// person id normalization (SPEC §9.9, §7.11.4); the source filter (§9.11)
-	// rides on the same annotation check.
+	// rides on the same annotation check. A shot caption hit (SPEC §8.11.4)
+	// carries entities and attributes but never an event or sources, so it is
+	// selected by the first two filters only, and its entity names match
+	// literally.
 	if !(model.Filter{
 		Entities: query.Entities, Events: query.Events, Attributes: query.Attributes,
 		Sources: query.Sources, EditorialEntities: query.EditorialEntities,

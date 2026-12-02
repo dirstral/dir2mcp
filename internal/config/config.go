@@ -110,6 +110,16 @@ const (
 	DefaultShotsMaxKeyframeGapS       = 60.0
 )
 
+// Shot caption defaults (SPEC §8.11.1). Captions are off by default. The
+// default prompt lives in internal/captions; an unset prompt selects it.
+const (
+	DefaultCaptionsImageHeight = 720
+	DefaultCaptionsMaxImages   = 1
+	// MinCaptionsImageHeight and MaxCaptionsMaxImages bound the keys.
+	MinCaptionsImageHeight = 64
+	MaxCaptionsMaxImages   = 8
+)
+
 // defaultRetrievalMinScore is the shipped default for `retrieval.min_score`,
 // the RELATIVE pruning floor of SPEC §9.4.3, which requires the floor to ship
 // enabled. The floor compares each score as a RATIO to the best score of the
@@ -907,6 +917,15 @@ type Config struct {
 	ShotsTimeout               time.Duration // serve: floor of the bound on one call
 	ShotsTimeoutPerMediaSecond float64       // serve: seconds of bound per second of media
 	ShotsMaxKeyframeGapS       float64       // longest time between two keyframes of a shot
+
+	// Shot captions (SPEC §8.11, `media.captions.*`). Off by default. They need
+	// shots and an explicit model.vision binding.
+	CaptionsEnabled bool
+	// CaptionsPrompt is nil when the key is unset: the default prompt applies.
+	// A set prompt that is empty or only whitespace is CONFIG_INVALID.
+	CaptionsPrompt      *string
+	CaptionsImageHeight int // the height of each keyframe image sent
+	CaptionsMaxImages   int // the largest number of images in one request
 
 	// MediaSidecarsDisabled opts OUT of subtitle sidecar ingestion (spec
 	// §8.6.4). Sidecar ingestion is enabled by default (spec default
@@ -1721,6 +1740,10 @@ type fileConfig struct {
 	ShotsTimeout                        *time.Duration
 	ShotsTimeoutPerMediaSecond          *float64
 	ShotsMaxKeyframeGapS                *float64
+	CaptionsEnabled                     *bool
+	CaptionsPrompt                      *string
+	CaptionsImageHeight                 *int
+	CaptionsMaxImages                   *int
 	QualityGatesEnabled                 *bool
 	LanguageDetectionEnabled            *bool
 	MediaSidecarsDisabled               *bool
@@ -1930,6 +1953,10 @@ type persistedConfig struct {
 	ShotsTimeout                        time.Duration `yaml:"media_shots_timeout"`
 	ShotsTimeoutPerMediaSecond          float64       `yaml:"media_shots_timeout_per_media_second"`
 	ShotsMaxKeyframeGapS                float64       `yaml:"media_shots_max_keyframe_gap_s"`
+	CaptionsEnabled                     bool          `yaml:"media_captions_enabled"`
+	CaptionsPrompt                      *string       `yaml:"media_captions_prompt,omitempty"`
+	CaptionsImageHeight                 int           `yaml:"media_captions_image_height"`
+	CaptionsMaxImages                   int           `yaml:"media_captions_max_images"`
 	QualityGatesEnabled                 bool          `yaml:"quality_gates_enabled"`
 	LanguageDetectionEnabled            bool          `yaml:"language_detection_enabled"`
 	MediaSidecarsDisabled               bool          `yaml:"media_sidecars_disabled"`
@@ -2252,6 +2279,8 @@ func Default() Config {
 		ShotsTimeout:                   DefaultShotsTimeout,
 		ShotsTimeoutPerMediaSecond:     DefaultShotsTimeoutPerMediaSecond,
 		ShotsMaxKeyframeGapS:           DefaultShotsMaxKeyframeGapS,
+		CaptionsImageHeight:            DefaultCaptionsImageHeight,
+		CaptionsMaxImages:              DefaultCaptionsMaxImages,
 		STTMistralModel:                "voxtral-mini-latest",
 		STTElevenLabsModel:             "scribe_v1",
 		STTElevenLabsLanguageCode:      "",
@@ -2474,6 +2503,10 @@ func buildPersistedConfig(cfg *Config) persistedConfig {
 		ShotsTimeout:                        cfg.ShotsTimeout,
 		ShotsTimeoutPerMediaSecond:          cfg.ShotsTimeoutPerMediaSecond,
 		ShotsMaxKeyframeGapS:                cfg.ShotsMaxKeyframeGapS,
+		CaptionsEnabled:                     cfg.CaptionsEnabled,
+		CaptionsPrompt:                      copyStringPtr(cfg.CaptionsPrompt),
+		CaptionsImageHeight:                 cfg.CaptionsImageHeight,
+		CaptionsMaxImages:                   cfg.CaptionsMaxImages,
 		QualityGatesEnabled:                 cfg.QualityGatesEnabled,
 		LanguageDetectionEnabled:            cfg.LanguageDetectionEnabled,
 		MediaSidecarsDisabled:               cfg.MediaSidecarsDisabled,
@@ -3001,6 +3034,28 @@ func applyShotsFileParsed(cfg *Config, fc fileConfig) {
 	setIfPresent(&cfg.ShotsTimeout, fc.ShotsTimeout)
 	setIfPresent(&cfg.ShotsTimeoutPerMediaSecond, fc.ShotsTimeoutPerMediaSecond)
 	setIfPresent(&cfg.ShotsMaxKeyframeGapS, fc.ShotsMaxKeyframeGapS)
+	applyCaptionsFileParsed(cfg, fc)
+}
+
+// applyCaptionsFileParsed copies the set media.captions file fields (SPEC
+// §8.11.1) onto cfg. The prompt keeps the difference between unset (nil) and
+// set, because a set prompt that is empty is CONFIG_INVALID.
+func applyCaptionsFileParsed(cfg *Config, fc fileConfig) {
+	setIfPresent(&cfg.CaptionsEnabled, fc.CaptionsEnabled)
+	if fc.CaptionsPrompt != nil {
+		cfg.CaptionsPrompt = copyStringPtr(fc.CaptionsPrompt)
+	}
+	setIfPresent(&cfg.CaptionsImageHeight, fc.CaptionsImageHeight)
+	setIfPresent(&cfg.CaptionsMaxImages, fc.CaptionsMaxImages)
+}
+
+// copyStringPtr returns a new pointer to the same string, or nil.
+func copyStringPtr(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	v := *value
+	return &v
 }
 
 // setIfPresent assigns *src to *dst when the file set the key.
@@ -3933,8 +3988,14 @@ func parseConfigYAML(raw []byte) (fileConfig, error) {
 // block, whose children legitimately never reach a scalar setter (#628), and
 // for a nested side-parsed key (isNestedSideParsedKey).
 func handleYAMLScalarValue(cfg *fileConfig, key, value string, collectUnknown bool) error {
+	// A quoted scalar is read as YAML reads it: a double-quoted one has its
+	// escapes read by unquoteYAMLScalar, and a single-quoted one has none, so
+	// a backslash in it (a Windows path) stays. Only a plain value keeps the
+	// older rule that `\n` is a line break; earlier snapshots wrote a line
+	// break that way.
+	quoted := isDoubleQuotedScalar(value) || isSingleQuotedScalar(value)
 	value = unquoteYAMLScalar(value)
-	if strings.Contains(value, "\\n") {
+	if !quoted && strings.Contains(value, "\\n") {
 		value = strings.ReplaceAll(value, "\\n", "\n")
 	}
 	if isListConfigKey(key) {
@@ -4408,6 +4469,11 @@ var configKeyAliases = map[string]string{
 	"media_shots_timeout":                  "media.shots.timeout",
 	"media_shots_timeout_per_media_second": "media.shots.timeout_per_media_second",
 	"media_shots_max_keyframe_gap_s":       "media.shots.max_keyframe_gap_s",
+	// media.captions (SPEC §8.11.1): the snapshot writer's flat spellings.
+	"media_captions_enabled":      "media.captions.enabled",
+	"media_captions_prompt":       "media.captions.prompt",
+	"media_captions_image_height": "media.captions.image_height",
+	"media_captions_max_images":   "media.captions.max_images",
 }
 
 // canonicalizeConfigKey lower-cases and trims key and maps it through
@@ -4445,7 +4511,7 @@ func isMapSectionKey(key string) bool {
 		return true
 	case "source", "source.s3":
 		return true
-	case "media", "media.variants", "media.translate", "media.clip", "media.stt", "media.diarize", "media.batch", "media.shots":
+	case "media", "media.variants", "media.translate", "media.clip", "media.stt", "media.diarize", "media.batch", "media.shots", "media.captions":
 		return true
 	case "media.subtitles", "media.subtitles.ttml", "media.subtitles.smil", "media.subtitles.emit":
 		return true
@@ -4520,6 +4586,7 @@ var boolFileScalarTargets = map[string]func(*fileConfig) **bool{
 	},
 	"media.vad":                  func(c *fileConfig) **bool { return &c.MediaVAD },
 	"media.diarize.enabled":      func(c *fileConfig) **bool { return &c.MediaDiarizeEnabled },
+	"media.captions.enabled":     func(c *fileConfig) **bool { return &c.CaptionsEnabled },
 	"media.batch.two_phase":      func(c *fileConfig) **bool { return &c.MediaBatchTwoPhase },
 	"media.batch.progress":       func(c *fileConfig) **bool { return &c.MediaBatchProgress },
 	"x402_tools_call_enabled":    func(c *fileConfig) **bool { return &c.X402ToolsCallEnabled },
@@ -4611,6 +4678,8 @@ var intFileScalarTargets = map[string]func(*fileConfig) **int{
 	"retrieval.hierarchical.max_tokens": func(c *fileConfig) **int {
 		return &c.RetrievalHierarchicalMaxTokens
 	},
+	"media.captions.image_height": func(c *fileConfig) **int { return &c.CaptionsImageHeight },
+	"media.captions.max_images":   func(c *fileConfig) **int { return &c.CaptionsMaxImages },
 }
 
 func setIntFileScalar(cfg *fileConfig, key, value string) error {
@@ -4758,6 +4827,8 @@ func setShotsStringFileScalar(cfg *fileConfig, key, value string) {
 		cfg.ShotsDetector = strPtr(value)
 	case "media.shots.base_url":
 		cfg.ShotsBaseURL = strPtr(value)
+	case "media.captions.prompt":
+		cfg.CaptionsPrompt = strPtr(value)
 	}
 }
 
@@ -5165,9 +5236,14 @@ func isListConfigKey(key string) bool {
 func marshalConfigYAML(cfg persistedConfig) ([]byte, error) {
 	var b strings.Builder
 	writeScalar := func(key, value string) {
-		value = strings.ReplaceAll(value, "\n", "\\n")
+		// A value that needs quotes is written as a YAML single-quoted
+		// scalar, where a backslash is literal (a Windows path stays as it
+		// is) and only a single quote is escaped, as ''. A value with a
+		// control character (a line break, a tab) cannot be single-quoted on
+		// one line, so it is double-quoted: strconv.Quote writes only escapes
+		// that YAML reads the same way. Both load back to the same string.
 		if yamlScalarNeedsQuote(value) {
-			value = strconv.Quote(value)
+			value = quoteYAMLScalar(value)
 		}
 		b.WriteString(key)
 		b.WriteString(": ")
@@ -5319,6 +5395,14 @@ func marshalConfigYAML(cfg persistedConfig) ([]byte, error) {
 	writeScalar("media_shots_timeout", cfg.ShotsTimeout.String())
 	writeScalar("media_shots_timeout_per_media_second", strconv.FormatFloat(cfg.ShotsTimeoutPerMediaSecond, 'f', -1, 64))
 	writeScalar("media_shots_max_keyframe_gap_s", strconv.FormatFloat(cfg.ShotsMaxKeyframeGapS, 'f', -1, 64))
+	writeBool("media_captions_enabled", cfg.CaptionsEnabled)
+	// An unset prompt is written as no key at all: an empty value would read
+	// back as a set, empty prompt, which is CONFIG_INVALID (SPEC §8.11.1).
+	if cfg.CaptionsPrompt != nil {
+		writeScalar("media_captions_prompt", *cfg.CaptionsPrompt)
+	}
+	writeInt("media_captions_image_height", cfg.CaptionsImageHeight)
+	writeInt("media_captions_max_images", cfg.CaptionsMaxImages)
 	writeScalar("stt_mistral_model", cfg.STTMistralModel)
 	writeScalar("stt_elevenlabs_model", cfg.STTElevenLabsModel)
 	writeScalar("stt_elevenlabs_language_code", cfg.STTElevenLabsLanguageCode)
@@ -5428,23 +5512,68 @@ func marshalConfigYAML(cfg persistedConfig) ([]byte, error) {
 }
 
 // yamlScalarNeedsQuote reports whether marshalConfigYAML must write value as a
-// double-quoted scalar so that the loader reads back the same string. A plain
-// value loses text when it holds a comment start (`#` at the start or after a
-// space or tab), loses edge whitespace to trimming, loses an opening quote to
-// unquoteYAMLScalar, or turns into a list when it opens with `[`. An empty
-// value stays plain.
+// double-quoted scalar, so that the file is valid YAML and the loader reads
+// back the same string. A plain value is unsafe when:
+//   - it holds a comment start (`#` at the start or after a space or tab);
+//   - it has edge whitespace, which the loader trims;
+//   - it holds a line break, a carriage return or a tab;
+//   - it holds a backslash, because the loader reads `\n` in a plain value
+//     as a line break;
+//   - it holds `: ` or ends with `:`, which YAML reads as a mapping;
+//   - it opens with a YAML indicator character, such as a quote, `[`, `{`,
+//     `&`, `*`, `!`, `|`, `>`, `%`, `@` or a backtick, or with `- `, `? ` or
+//     `: `.
+//
+// An empty value stays plain.
 func yamlScalarNeedsQuote(value string) bool {
 	if value == "" {
 		return false
 	}
-	if strings.TrimSpace(value) != value {
+	if strings.TrimSpace(value) != value || strings.ContainsAny(value, "\n\r\t\\") {
 		return true
 	}
-	switch value[0] {
-	case '#', '"', '\'', '[':
+	if strings.Contains(value, ": ") || strings.HasSuffix(value, ":") ||
+		strings.Contains(value, " #") {
 		return true
 	}
-	return strings.Contains(value, " #") || strings.Contains(value, "\t#")
+	if strings.ContainsRune("#\"'[]{}&*!|>%@`,", rune(value[0])) {
+		return true
+	}
+	for _, prefix := range []string{"- ", "? ", ": "} {
+		if strings.HasPrefix(value, prefix) {
+			return true
+		}
+	}
+	return value == "-" || value == "?"
+}
+
+// quoteYAMLScalar quotes a value for the flat config YAML: single-quoted
+// (a single quote is escaped by doubling it) unless the value holds a control character,
+// which only a double-quoted scalar can carry on one line.
+func quoteYAMLScalar(value string) string {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return strconv.Quote(value)
+		}
+	}
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+}
+
+// isSingleQuotedScalar reports whether value is a single-quoted scalar.
+func isSingleQuotedScalar(value string) bool {
+	value = strings.TrimSpace(value)
+	return len(value) >= 2 && strings.HasPrefix(value, "'") && strings.HasSuffix(value, "'")
+}
+
+// isDoubleQuotedScalar reports whether value is a double-quoted scalar that
+// unquoteYAMLScalar decodes with its escapes.
+func isDoubleQuotedScalar(value string) bool {
+	value = strings.TrimSpace(value)
+	if len(value) < 2 || !strings.HasPrefix(value, "\"") || !strings.HasSuffix(value, "\"") {
+		return false
+	}
+	_, err := strconv.Unquote(value)
+	return err == nil
 }
 
 // unquoteYAMLScalar trims value and strips matching single/double
@@ -6110,6 +6239,7 @@ func (c *Config) Validate() error {
 		c.validateRecognizeProvider,
 		c.validateRecognizeTimeouts,
 		c.validateShots,
+		c.validateCaptions,
 		c.validateMediaTranslate,
 		c.validateAnnotationsNameFolds,
 		c.validateMediaSubtitles,
@@ -6334,6 +6464,32 @@ func (c *Config) validateShots() error {
 	}
 	if math.IsNaN(c.ShotsMaxKeyframeGapS) || c.ShotsMaxKeyframeGapS < 1 {
 		return fmt.Errorf("CONFIG_INVALID: media.shots.max_keyframe_gap_s must be at least 1, got %v", c.ShotsMaxKeyframeGapS)
+	}
+	return nil
+}
+
+// validateCaptions applies the CONFIG_INVALID rules of SPEC §8.11.1.
+// Captions need shots and an explicit vision binding. A vision binding that is
+// valid but has no credential is not an error here: the captions pass logs one
+// warning and captions nothing.
+func (c *Config) validateCaptions() error {
+	if c.CaptionsPrompt != nil && strings.TrimSpace(*c.CaptionsPrompt) == "" {
+		return fmt.Errorf("CONFIG_INVALID: media.captions.prompt is set but empty; remove the key to use the default prompt")
+	}
+	if c.CaptionsImageHeight < MinCaptionsImageHeight {
+		return fmt.Errorf("CONFIG_INVALID: media.captions.image_height must be at least %d, got %d", MinCaptionsImageHeight, c.CaptionsImageHeight)
+	}
+	if c.CaptionsMaxImages < 1 || c.CaptionsMaxImages > MaxCaptionsMaxImages {
+		return fmt.Errorf("CONFIG_INVALID: media.captions.max_images must be from 1 to %d, got %d", MaxCaptionsMaxImages, c.CaptionsMaxImages)
+	}
+	if !c.CaptionsEnabled {
+		return nil
+	}
+	if detector := strings.ToLower(strings.TrimSpace(c.ShotsDetector)); detector == "" || detector == "off" {
+		return fmt.Errorf("CONFIG_INVALID: media.captions.enabled needs shots; set media.shots.detector to ffmpeg or serve")
+	}
+	if strings.TrimSpace(c.Providers().explicit(provider.CapVision)) == "" {
+		return fmt.Errorf("CONFIG_INVALID: media.captions.enabled needs model.vision.provider; a step that sends images never chooses a provider by itself")
 	}
 	return nil
 }

@@ -1257,8 +1257,8 @@ media:
 ### Image input (`vision`)
 
 The `vision` capability (SPEC §8.1.10) sends images with a prompt to a model
-that reads images. Later per-shot steps (captions, on-screen text) use it to
-describe keyframes. In this version no step uses it yet.
+that reads images. Per-shot steps use it to describe keyframes. Shot captions
+(below) are the first step that uses it.
 
 Vision is **off** until you name a provider. It is never auto-selected, also
 when a key for a vision-capable provider is present for another capability. The
@@ -1292,6 +1292,86 @@ model:
   at most 8 images of at most 4 MiB each after encoding.
 - `dir2mcp doctor` lists `vision` in its egress row, so a hosted vision provider
   shows as third-party egress.
+
+### Shot captions (`media.captions`)
+
+Shot captions (SPEC §8.11) describe the picture of each shot with a vision
+model. A question about what a video shows, not what it says, then finds the
+shot and cites its time range. Captions are **off** by default.
+
+They need shot detection (`media.shots.detector` is `ffmpeg` or `serve`) and an
+explicit `model.vision` binding. Without either, `media.captions.enabled: true`
+is `CONFIG_INVALID`. Captions send keyframe images to the vision provider. If
+pixels must not leave the host, bind `vision` to a local endpoint or leave
+captions off.
+
+```yaml
+providers:
+  local-vl:                       # an OpenAI-compatible server you run
+    kind: openai
+    base_url: http://127.0.0.1:8000/v1
+    vision_model: Qwen/Qwen2.5-VL-7B-Instruct
+model:
+  vision:
+    provider: local-vl
+media:
+  shots:
+    detector: ffmpeg
+  captions:
+    enabled: true                 # default false
+    # prompt: "..."               # unset = the default prompt below
+    image_height: 720             # keyframe height sent; a smaller video is never scaled up
+    max_images: 1                 # keyframes in one request, 1 to 8
+```
+
+- **One request for each shot.** The request holds the prompt and up to
+  `max_images` keyframes of the shot as JPEG images. With the default of 1, the
+  middle keyframe is sent. A local Qwen-VL server often accepts only one image
+  in a request: keep `max_images: 1` unless you configured the server to accept
+  that many images of `image_height` pixels.
+- **The default prompt** asks for one JSON object:
+
+  ```text
+  Describe one shot of a video. When there are several images, they are frames
+  of the same shot: describe the shot as a whole. Describe only what is visible.
+  Return only one JSON object with these keys:
+  "caption": three to five English sentences: the setting, who and what is
+  visible, what happens, the framing, and any on-screen text or graphics;
+  "shot_type": one of "close-up", "medium", "wide", "no-person";
+  "people_count": the number of people visible, as an integer;
+  "on_screen_text": true when the frames show text or graphics, else false.
+  ```
+
+  The `caption` member is the searchable text. An `entities` array of names
+  becomes the hit's entities, and each other string, number or boolean member
+  becomes an attribute, so `entities` and `attributes` filters select caption
+  hits. A prompt that asks for prose gives plain captions with no attributes.
+  The prompt is sent unchanged: no file name, path or transcript text is added.
+  In the YAML file write a custom prompt on one line, in double quotes, with
+  `\n` for a line break. A prompt that is set but empty is `CONFIG_INVALID`.
+- **Cost.** Each answer is stored under the caption identity: the vision
+  provider, its `base_url` and model, the prompt, `image_height`, `max_images`
+  and `media.shots.max_keyframe_gap_s`. A change to any of them requests every
+  shot of the corpus again. On a large archive that is one vision request for
+  each shot, so settle the prompt on a sample of the corpus first.
+- **Its own step.** Captions run at the end of each scan, after shot detection.
+  Turning them on for an indexed corpus captions the shots of every video
+  without reprocessing anything else. A stored answer is never requested again,
+  also on a forced reindex. A video gets its captions only when every shot has
+  an answer, so a change of prompt or model replaces the captions of a video in
+  one step.
+- **Failures.** A failed shot logs a warning, counts in the run's error total
+  and records `CAPTIONS_FAILED` in the run manifest. The document keeps its
+  status, and the next scan requests only the failed shots. An authentication
+  error or a 401, 403 or 404 response stops captions for the rest of the scan.
+  So do 10 responses of 400 in a row.
+- **Changed media.** When a video's content changes, its captions are retired,
+  also while captions are off. Search never returns a caption of content that
+  is gone.
+- **Secrets.** Each answer passes `security.secret_patterns` before it is
+  stored. A matching answer is stored empty and gives no caption.
+- A vision binding with no credential is not an error: the daemon logs one
+  warning and captions nothing.
 
 ### Fully local / no-egress setup
 

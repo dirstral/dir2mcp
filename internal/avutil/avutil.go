@@ -781,3 +781,51 @@ func extractSegment(ctx context.Context, input, srcExt string, startMS, endMS in
 	}
 	return data, nil
 }
+
+// FrameJPEGQuality is the ffmpeg mjpeg quality scale value of ExtractFrameJPEG
+// (-q:v, 2 is near the best). It gives about JPEG quality 90.
+const FrameJPEGQuality = 2
+
+// ExtractFrameJPEG decodes the one frame at atMS milliseconds of the media at
+// path and returns it as JPEG bytes. The frame is scaled to a height of
+// height pixels with its aspect ratio kept, and never up: a smaller video
+// keeps its own height. The caller bounds the decode with ctx.
+//
+// It returns ErrToolNotFound when ffmpeg is not installed. A time past the end
+// of the video gives no frame, which is an error.
+func ExtractFrameJPEG(ctx context.Context, path string, atMS, height int) ([]byte, error) {
+	safeInput := redactInput(path)
+	if atMS < 0 || height <= 0 {
+		return nil, fmt.Errorf("avutil: invalid frame request at %d ms, height %d for %q", atMS, height, safeInput)
+	}
+	bin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil, ErrToolNotFound
+	}
+	// -ss before -i seeks fast and still decodes to the exact time. scale=-2
+	// keeps the aspect ratio with an even width; min(height, ih) never scales
+	// a frame up.
+	cmd := exec.CommandContext(ctx, bin,
+		"-nostdin",
+		"-v", "error",
+		"-ss", msToSeconds(atMS),
+		"-i", path,
+		"-frames:v", "1",
+		"-an", "-sn", "-dn",
+		"-vf", fmt.Sprintf("scale=-2:'min(%d,ih)'", height),
+		"-c:v", "mjpeg",
+		"-q:v", strconv.Itoa(FrameJPEGQuality),
+		"-f", "image2pipe",
+		"-",
+	)
+	var out, stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("ffmpeg frame %q at %d ms: %w: %s", safeInput, atMS, err, redactStderr(stderr.String(), path))
+	}
+	if out.Len() == 0 {
+		return nil, fmt.Errorf("avutil: ffmpeg produced no frame for %q at %d ms", safeInput, atMS)
+	}
+	return out.Bytes(), nil
+}

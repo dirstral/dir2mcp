@@ -961,6 +961,18 @@ CREATE TABLE IF NOT EXISTS media_shots (
   FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS media_shot_captions (
+  doc_id INTEGER NOT NULL,
+  start_ms INTEGER NOT NULL,
+  end_ms INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  identity_hash TEXT NOT NULL,
+  answer TEXT NOT NULL DEFAULT '',
+  created_unix INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (doc_id, start_ms, end_ms, content_hash, identity_hash),
+  FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS mcp_sessions (
   session_id TEXT PRIMARY KEY,
   created_unix INTEGER NOT NULL,

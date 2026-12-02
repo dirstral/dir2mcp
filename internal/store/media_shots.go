@@ -154,10 +154,11 @@ func (s *SQLiteStore) Shots(ctx context.Context, docID int64) ([]shots.Shot, err
 	return out, rows.Err()
 }
 
-// deleteShotsForPath removes the shots and the shot set of a tombstoned
-// document (SPEC §8.10.6), inside the tombstone transaction.
+// deleteShotsForPath removes the shots, the shot set and the stored shot
+// captions of a tombstoned document (SPEC §8.10.6, §8.11.5), inside the
+// tombstone transaction.
 func deleteShotsForPath(ctx context.Context, tx *sql.Tx, normalizedPath string) error {
-	for _, table := range []string{"media_shots", "media_shot_sets"} {
+	for _, table := range []string{"media_shots", "media_shot_sets", "media_shot_captions"} {
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM `+table+` WHERE doc_id IN (SELECT doc_id FROM documents WHERE rel_path = ?)`,
 			normalizedPath); err != nil {
