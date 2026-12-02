@@ -436,6 +436,74 @@ func TestCaptions0105_EmptyAnswersAreStoredAndRetireTheRep(t *testing.T) {
 	}
 }
 
+// A JSON escape (_ is "_") hides the secret from the raw answer; the
+// decoded caption still matches, so the answer is stored empty.
+func TestCaptions0105_SecretScreenDecodesEscapes(t *testing.T) {
+	t.Parallel()
+	r := newCaptionsRig(t)
+	r.vis.answer = func(_ int, images []model.Image) (string, error) {
+		if string(images[0].Data) == "jpeg@2000" {
+			// Short and lowercase, so no default pattern catches the raw form.
+			// The JSON escape is built here (a backslash, then u005f), so the
+			// raw answer holds no underscore between zq, tok and the value.
+			esc := `\` + "u005f"
+			return `{"caption":"A terminal shows zq` + esc + `tok` + esc + `q9q9q9."}`, nil
+		}
+		return "A wide shot of a street.", nil
+	}
+	svc := r.service(t, captionsOpts{mutate: func(c *config.Config) {
+		c.SecretPatterns = append(c.SecretPatterns, `zq_tok_[a-z0-9]{6}`)
+	}})
+	r.run(t, svc)
+	doc := documentByPath(t, r.st, "news.mp4")
+	answers := r.storedAnswers(t, captions.DefaultPrompt, doc.ContentHash)
+	if len(answers) != 2 {
+		t.Fatalf("stored answers = %+v, want 2", answers)
+	}
+	for _, a := range answers {
+		if a.StartMS == 0 && a.Answer != "" {
+			t.Fatalf("an escaped secret must be stored empty, got %q", a.Answer)
+		}
+	}
+	if hits := r.captionHits(t, "terminal"); len(hits) != 0 {
+		t.Fatalf("the escaped secret is searchable: %+v", hits)
+	}
+}
+
+// An answer stored before a broader secret policy is screened again when the
+// representation is built: it never becomes chunk text, and it is not
+// requested again.
+func TestCaptions0105_StoredAnswersMeetTheActivePolicy(t *testing.T) {
+	t.Parallel()
+	r := newCaptionsRig(t)
+	r.vis.answer = func(_ int, images []model.Image) (string, error) {
+		if string(images[0].Data) == "jpeg@2000" {
+			return "A terminal shows tok_ABCDEF1234567890.", nil
+		}
+		return "A wide shot of a street.", nil
+	}
+	r.run(t, r.service(t, captionsOpts{}))
+	if hits := r.captionHits(t, "terminal"); len(hits) != 1 {
+		t.Fatalf("before the policy: terminal hits = %d, want 1", len(hits))
+	}
+	calls := r.vis.count()
+	r.run(t, r.service(t, captionsOpts{mutate: func(c *config.Config) {
+		c.SecretPatterns = append(c.SecretPatterns, `tok_[A-Z0-9]{16}`)
+	}}))
+	if hits := r.captionHits(t, "terminal"); len(hits) != 0 {
+		t.Fatalf("after the policy: the stored caption is still searchable: %+v", hits)
+	}
+	if hits := r.captionHits(t, "street"); len(hits) != 1 {
+		t.Fatalf("street hits = %d, want 1", len(hits))
+	}
+	if r.vis.count() != calls {
+		t.Fatalf("vision calls = %d, want %d: stored answers are not requested again", r.vis.count(), calls)
+	}
+	if strings.Contains(r.logs.String(), "ABCDEF1234567890") {
+		t.Fatalf("the log names the match:\n%s", r.logs.String())
+	}
+}
+
 func TestCaptions0105_SecretScreen(t *testing.T) {
 	t.Parallel()
 	r := newCaptionsRig(t)

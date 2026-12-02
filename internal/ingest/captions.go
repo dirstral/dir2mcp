@@ -375,9 +375,11 @@ func (r *captionRun) settle(ctx context.Context, state store.VideoShotState, o c
 	}
 	answer := o.answer
 	// Captions are derived text: the answer is screened in full before it is
-	// stored (SPEC §8.11.4). A match stores an empty answer, so the shot is
-	// not requested again, and the log never names the match.
-	if r.secrets.MatchString(answer) {
+	// stored (SPEC §8.11.4), both as written and as decoded, because a JSON
+	// escape can hide a secret from the raw text. A match stores an empty
+	// answer, so the shot is not requested again, and the log never names the
+	// match.
+	if r.secrets.MatchString(answer) || answerHasSecret(answer, r.secrets) {
 		r.svc.getLogger().Printf("warning: the caption of %s at shot %d ms matched a secret pattern; an empty answer is stored (SPEC §8.11.4)",
 			state.RelPath, o.shot.StartMS)
 		answer = ""
@@ -425,7 +427,10 @@ type captionMeta struct {
 // when it differs from the active one. When no answer gives a chunk it writes
 // nothing and retires an earlier caption representation.
 func (s *Service) writeCaptionRepresentation(ctx context.Context, r *captionRun, state store.VideoShotState, list []shots.Shot, answers map[shotKey]string) error {
-	segments, hashInput := captionSegments(list, answers)
+	segments, hashInput, withheld := captionSegments(list, answers, r.secrets)
+	if withheld > 0 {
+		s.getLogger().Printf("warning: %d caption(s) of %s matched a secret pattern and are left out (SPEC §8.11.4)", withheld, state.RelPath)
+	}
 	if len(segments) == 0 {
 		return s.retireCaptions(ctx, state.RelPath, "no shot of the video gave a caption")
 	}
@@ -480,12 +485,20 @@ func (s *Service) writeCaptionRepresentation(ctx context.Context, r *captionRun,
 // caption, in shot order, and the rep_hash input: the time range, the text,
 // the entities and the attributes of each chunk, every token length-prefixed
 // so field boundaries stay (SPEC §8.11.4, the rules of §8.9.4).
-func captionSegments(list []shots.Shot, answers map[shotKey]string) ([]chunkSegment, string) {
-	var segments []chunkSegment
+//
+// Every answer is screened again here, decoded, against the active secret
+// patterns: a stored answer can predate a broader policy, and nothing that
+// matches becomes chunk text. withheld counts the captions left out.
+func captionSegments(list []shots.Shot, answers map[shotKey]string, secrets *secretmatch.Matcher) (segments []chunkSegment, hash string, withheld int) {
 	var hashInput strings.Builder
 	for _, sh := range list {
-		c, ok := captions.ParseAnswer(answers[shotKey{sh.StartMS, sh.EndMS}])
+		answer := answers[shotKey{sh.StartMS, sh.EndMS}]
+		c, ok := captions.ParseAnswer(answer)
 		if !ok {
+			continue
+		}
+		if secrets != nil && (secrets.MatchString(answer) || captionHasSecret(c, secrets)) {
+			withheld++
 			continue
 		}
 		entities := model.NormalizeEntityIDs(c.Entities)
@@ -500,7 +513,36 @@ func captionSegments(list []shots.Shot, answers map[shotKey]string) ([]chunkSegm
 		})
 		writeCaptionHashLine(&hashInput, sh, c.Text, entities, attrs)
 	}
-	return segments, hashInput.String()
+	return segments, hashInput.String(), withheld
+}
+
+// answerHasSecret reports whether the decoded caption of an answer (its text,
+// entities, attribute keys and values) matches a secret pattern.
+func answerHasSecret(answer string, secrets *secretmatch.Matcher) bool {
+	c, ok := captions.ParseAnswer(answer)
+	return ok && captionHasSecret(c, secrets)
+}
+
+// captionHasSecret reports whether a parsed caption holds text that matches
+// a secret pattern: a JSON escape in the answer is decoded by then.
+func captionHasSecret(c captions.Caption, secrets *secretmatch.Matcher) bool {
+	if secrets == nil {
+		return false
+	}
+	if secrets.MatchString(c.Text) {
+		return true
+	}
+	for _, e := range c.Entities {
+		if secrets.MatchString(e) {
+			return true
+		}
+	}
+	for k, v := range c.Attributes {
+		if secrets.MatchString(k) || secrets.MatchString(v) {
+			return true
+		}
+	}
+	return false
 }
 
 // writeCaptionHashLine appends the canonical line of one caption chunk.
@@ -610,7 +652,7 @@ func CaptionSegmentsForTest(list []shots.Shot, answers map[[2]int]string) ([]Chu
 	for k, v := range answers {
 		m[shotKey{k[0], k[1]}] = v
 	}
-	segs, hashInput := captionSegments(list, m)
+	segs, hashInput, _ := captionSegments(list, m, nil)
 	out := make([]ChunkSegment, 0, len(segs))
 	for _, seg := range segs {
 		out = append(out, ChunkSegment(seg))

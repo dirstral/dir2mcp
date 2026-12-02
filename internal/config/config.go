@@ -3988,13 +3988,14 @@ func parseConfigYAML(raw []byte) (fileConfig, error) {
 // block, whose children legitimately never reach a scalar setter (#628), and
 // for a nested side-parsed key (isNestedSideParsedKey).
 func handleYAMLScalarValue(cfg *fileConfig, key, value string, collectUnknown bool) error {
-	// A double-quoted scalar has its escapes read by unquoteYAMLScalar, so
-	// `\n` there is already a line break and `\\n` stays a backslash and an
-	// n. A plain or single-quoted value keeps the older rule: `\n` is a line
-	// break.
-	doubleQuoted := isDoubleQuotedScalar(value)
+	// A quoted scalar is read as YAML reads it: a double-quoted one has its
+	// escapes read by unquoteYAMLScalar, and a single-quoted one has none, so
+	// a backslash in it (a Windows path) stays. Only a plain value keeps the
+	// older rule that `\n` is a line break; earlier snapshots wrote a line
+	// break that way.
+	quoted := isDoubleQuotedScalar(value) || isSingleQuotedScalar(value)
 	value = unquoteYAMLScalar(value)
-	if !doubleQuoted && strings.Contains(value, "\\n") {
+	if !quoted && strings.Contains(value, "\\n") {
 		value = strings.ReplaceAll(value, "\\n", "\n")
 	}
 	if isListConfigKey(key) {
@@ -5235,12 +5236,14 @@ func isListConfigKey(key string) bool {
 func marshalConfigYAML(cfg persistedConfig) ([]byte, error) {
 	var b strings.Builder
 	writeScalar := func(key, value string) {
-		// A value that needs quotes is written as a YAML double-quoted
-		// scalar. strconv.Quote escapes a backslash, a double quote and a
-		// line break, and every escape it writes is also a YAML escape, so
-		// the file stays valid YAML and loads back to the same string.
+		// A value that needs quotes is written as a YAML single-quoted
+		// scalar, where a backslash is literal (a Windows path stays as it
+		// is) and only a single quote is escaped, as ''. A value with a
+		// control character (a line break, a tab) cannot be single-quoted on
+		// one line, so it is double-quoted: strconv.Quote writes only escapes
+		// that YAML reads the same way. Both load back to the same string.
 		if yamlScalarNeedsQuote(value) {
-			value = strconv.Quote(value)
+			value = quoteYAMLScalar(value)
 		}
 		b.WriteString(key)
 		b.WriteString(": ")
@@ -5542,6 +5545,24 @@ func yamlScalarNeedsQuote(value string) bool {
 		}
 	}
 	return value == "-" || value == "?"
+}
+
+// quoteYAMLScalar quotes a value for the flat config YAML: single-quoted
+// (a single quote is escaped by doubling it) unless the value holds a control character,
+// which only a double-quoted scalar can carry on one line.
+func quoteYAMLScalar(value string) string {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return strconv.Quote(value)
+		}
+	}
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+}
+
+// isSingleQuotedScalar reports whether value is a single-quoted scalar.
+func isSingleQuotedScalar(value string) bool {
+	value = strings.TrimSpace(value)
+	return len(value) >= 2 && strings.HasPrefix(value, "'") && strings.HasSuffix(value, "'")
 }
 
 // isDoubleQuotedScalar reports whether value is a double-quoted scalar that
