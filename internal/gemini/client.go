@@ -102,6 +102,10 @@ type Client struct {
 	EmbedTextDim     int
 	EmbedCodeDim     int
 	DefaultChatModel string
+	// DefaultVisionModel is the model for image input (SPEC §8.1.10), sent to
+	// the native generateContent surface. It has no package default: a chat
+	// model is not assumed to read images.
+	DefaultVisionModel string
 	// temperatureRefused remembers, per model, that the endpoint rejects the
 	// temperature parameter by name. A fresh client sends temperature 0 on every
 	// generation; after one refusal (providerhttp.RefusesParam) it drops the
@@ -649,6 +653,8 @@ type geminiSpeechConfig struct {
 type geminiGenerationConfig struct {
 	ResponseModalities []string            `json:"responseModalities,omitempty"`
 	SpeechConfig       *geminiSpeechConfig `json:"speechConfig,omitempty"`
+	// Temperature is nil when the request leaves sampling to the provider.
+	Temperature *float64 `json:"temperature,omitempty"`
 }
 
 type geminiGenerateRequest struct {

@@ -1254,6 +1254,45 @@ media:
   once: the reference TransNetV2 backend decodes them in parallel and shares
   one GPU for the model.
 
+### Image input (`vision`)
+
+The `vision` capability (SPEC §8.1.10) sends images with a prompt to a model
+that reads images. Later per-shot steps (captions, on-screen text) use it to
+describe keyframes. In this version no step uses it yet.
+
+Vision is **off** until you name a provider. It is never auto-selected, also
+when a key for a vision-capable provider is present for another capability. The
+images of a corpus (video frames, which can show faces) never leave the host for
+a provider that you did not name.
+
+```yaml
+providers:
+  local-vl:                       # an OpenAI-compatible server you run
+    kind: openai
+    base_url: http://127.0.0.1:8000/v1
+    vision_model: Qwen/Qwen2.5-VL-7B-Instruct
+model:
+  vision:
+    provider: local-vl            # unset = off
+    # model: ...                  # overrides the profile's vision_model
+```
+
+- Kinds: `openai`, `anthropic` and `gemini`. Under `kind: openai` vision depends
+  on the server and the model: a model that does not read images fails at first
+  use as a provider error, not at startup.
+- A vision model is required: `model.vision.model`, or the profile's
+  `vision_model`. A chat model is not assumed to read images, and no built-in
+  profile has a vision model. A provider with no known vision model, an unknown
+  profile, or a kind that cannot read images is `CONFIG_INVALID`, with or
+  without a credential.
+- A valid binding to a profile with no credential (for example `anthropic`
+  with no `ANTHROPIC_API_KEY`) leaves vision off. A step that needs vision then
+  reports that it is unavailable.
+- Each image goes inline (base64 JPEG or PNG), never by URL. One request holds
+  at most 8 images of at most 4 MiB each after encoding.
+- `dir2mcp doctor` lists `vision` in its egress row, so a hosted vision provider
+  shows as third-party egress.
+
 ### Fully local / no-egress setup
 
 The default quickstart (and `.env.example`) configures **cloud** providers, so a corpus is processed by third-party APIs (Mistral for embeddings/OCR/STT/generation, ElevenLabs for voice). If your data must **not leave the host** (data-residency / compliance / on-prem archives), configure every capability against endpoints you run — dir2mcp treats a self-hosted provider as first-class (SPEC §8.5) and needs no cloud key.

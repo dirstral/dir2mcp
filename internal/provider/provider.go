@@ -120,6 +120,11 @@ const (
 	// translation reuses the one canonical derivationIdentity scheme rather than a
 	// parallel ad-hoc one.
 	CapTranslate Capability = "translate"
+	// CapVision is image input (SPEC §8.1.10): a chat completion whose input
+	// holds images next to the prompt. It is an explicit choice only. Config
+	// never auto-selects it, so the images of a corpus never leave the host
+	// for a provider that nobody named.
+	CapVision Capability = "vision"
 )
 
 // Support is a capability-matrix cell state.
@@ -143,15 +148,18 @@ var matrix = map[Kind]map[Capability]Support{
 	KindOpenAI: {
 		CapEmbed: Supported, CapChat: Supported,
 		CapSTT: EndpointDependent, CapTTS: EndpointDependent,
+		// SPEC 8.1.2 footnote 4: an OpenAI-compatible server reads images
+		// only for a model that reads images, so this fails at first use.
+		CapVision: EndpointDependent,
 	},
 	KindMistral: {
 		CapOCR: Supported, CapSTT: Supported,
 	},
 	KindAnthropic: {
-		CapChat: Supported,
+		CapChat: Supported, CapVision: Supported,
 	},
 	KindGemini: {
-		CapEmbed: Supported, CapChat: Supported,
+		CapEmbed: Supported, CapChat: Supported, CapVision: Supported,
 		CapSTT: Supported, CapTTS: Supported,
 	},
 	KindCohere: {
@@ -233,9 +241,13 @@ type Profile struct {
 	// (SPEC 8.1.4), so a change is reindex-bound.
 	EmbedMultimodal string
 	ChatModel       string
-	OCRModel        string
-	STTModel        string
-	STTLanguage     string // optional STT language hint (e.g. ElevenLabs)
+	// VisionModel is the profile's default model for image input (SPEC
+	// §8.1.10). No built-in profile sets it: a chat model is not assumed to
+	// read images.
+	VisionModel string
+	OCRModel    string
+	STTModel    string
+	STTLanguage string // optional STT language hint (e.g. ElevenLabs)
 	// STTLanguages is the profile's optional DECLARED STT language coverage
 	// (SPEC §8.2.1, #566): BCP-47 tags the model is known to transcribe well.
 	// Empty = open/unknown (no coverage assertion). A non-empty set drives the
@@ -298,6 +310,13 @@ func (e *ConfigError) Error() string {
 //     turns that into a preflight failure).
 func Select(precedence []Profile, byName map[string]Profile, cap Capability, explicit string, required bool) (Profile, error) {
 	explicit = strings.TrimSpace(explicit)
+	if explicit == "" && cap == CapVision {
+		// SPEC §8.1.10: vision is an explicit choice only, a deliberate
+		// exception to auto-selection. Images of a corpus MUST NOT leave the
+		// host for a provider that nobody named, merely because a key for it
+		// is present for another capability.
+		return Profile{}, ErrNoProvider
+	}
 	if explicit != "" {
 		p, ok := byName[explicit]
 		if !ok {
@@ -394,6 +413,18 @@ func EmbedIdentity(p Profile, lateChunking bool, contextual string) string {
 		NormalizeEmbedContextual(contextual))
 }
 
+// VisionIdentity is the provider part of the derivation identity of every
+// output that a vision step produces (SPEC §8.1.10): the profile name, the
+// normalized base_url and the vision model. The step adds its own prompt.
+// The base_url is normalized by the same rules as the embed identity (SPEC
+// 8.1.4), so a cosmetic change to the endpoint does not re-derive outputs.
+func VisionIdentity(p Profile) string {
+	return fmt.Sprintf("vision|%s|%s|%s",
+		strings.TrimSpace(p.Name),
+		normalizeEmbedBaseURL(p),
+		strings.TrimSpace(p.VisionModel))
+}
+
 // canonicalEmbedBaseURLByBuiltin maps a built-in embed profile NAME to the
 // base_url it ships with, so an effective base_url equal to *that profile's own*
 // shipped default canonicalizes to "" (SPEC 8.1.4 rule 2: "equals the built-in
@@ -447,6 +478,11 @@ var canonicalEmbedHostedByKind = map[Kind][]string{
 		"https://generativelanguage.googleapis.com/v1beta/openai", // OpenAI-compatible base the client derives it from
 	},
 	KindCohere: {"https://api.cohere.com"},
+	// Anthropic has no embed surface, so this entry never touches an embed
+	// identity. It serves the vision identity (SPEC §8.1.10), which reuses
+	// these rules: an unset base_url and the hosted endpoint (internal/anthropic
+	// defaultBaseURL) reach the same model and must not re-derive outputs.
+	KindAnthropic: {"https://api.anthropic.com"},
 }
 
 // NormalizeEmbedBaseURL renders the profile's embed base_url as the stable

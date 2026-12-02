@@ -1293,6 +1293,8 @@ func egressCheck(cfg config.Config) doctorCheck {
 	}{
 		{"embed", provider.CapEmbed},
 		{"chat", provider.CapChat},
+		// vision sends corpus images (video frames) out: SPEC §8.1.10.
+		{"vision", provider.CapVision},
 		{"ocr", provider.CapOCR},
 		{"stt", provider.CapSTT},
 		{"rerank", provider.CapRerank},

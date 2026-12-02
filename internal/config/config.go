@@ -6087,6 +6087,8 @@ func (c *Config) Validate() error {
 		// (naming the profile + bad kind) rather than surfacing downstream as a
 		// generic "no eligible provider" error (issue #440 F7).
 		c.validateProviderKinds,
+		// After validateProviderKinds, so a bad kind fails with its own cause.
+		c.validateVision,
 		c.validateMediaVariants,
 		// Before the media gates: validateMediaTranslate/validateMediaDiarize
 		// resolve the STT profile, so an unrecognized stt.provider must fail here

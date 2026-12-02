@@ -113,9 +113,12 @@ type Client struct {
 	// an empty value.
 	DefaultEmbedModel string
 	DefaultChatModel  string
-	DefaultSTTModel   string
-	DefaultTTSModel   string
-	DefaultTTSVoice   string
+	// DefaultVisionModel is the model for image input (SPEC §8.1.10). It has
+	// no package default: a chat model is not assumed to read images.
+	DefaultVisionModel string
+	DefaultSTTModel    string
+	DefaultTTSModel    string
+	DefaultTTSVoice    string
 }
 
 // compile-time assertions that *Client implements the model contracts.
@@ -313,9 +316,11 @@ func (c *Client) embedBatch(ctx context.Context, modelName string, inputs []stri
 	return vectors, nil
 }
 
+// generateMessage is one chat message. Content is a string for a text prompt,
+// or a []visionPart for a vision request (SPEC §8.1.10).
 type generateMessage struct {
 	Role    string `json:"role"`
-	Content string `json:"content"`
+	Content any    `json:"content"`
 }
 
 // generateRequest carries the completion cap under ONE of two names, because
@@ -385,7 +390,21 @@ func (c *Client) generate(ctx context.Context, prompt string, maxTokensOverride 
 	if chatModel == "" {
 		chatModel = DefaultChatModel
 	}
+	text, err := c.complete(ctx, chatModel, prompt, maxTokensOverride)
+	if err != nil {
+		return "", err
+	}
+	if text == "" {
+		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "generation response had empty content", Retryable: false, StatusCode: http.StatusOK}
+	}
+	return text, nil
+}
 
+// complete sends one user message with content (a prompt string or vision
+// parts) to {base}/chat/completions, with the client's retries and the
+// parameter fallbacks. It returns the trimmed text of the first choice, which
+// can be empty: the caller decides if an empty answer is an error.
+func (c *Client) complete(ctx context.Context, chatModel string, content any, maxTokensOverride int) (string, error) {
 	maxRetries := c.MaxRetries
 	if maxRetries < 0 {
 		maxRetries = 0
@@ -411,8 +430,8 @@ func (c *Client) generate(ctx context.Context, prompt string, maxTokensOverride 
 				return "", err
 			}
 		}
-		text, err := c.generateOnce(ctx, chatModel, prompt, maxTokens, timeout)
-		text, err = c.retryRefusedParams(ctx, chatModel, prompt, maxTokens, timeout, text, err)
+		text, err := c.generateOnce(ctx, chatModel, content, maxTokens, timeout)
+		text, err = c.retryRefusedParams(ctx, chatModel, content, maxTokens, timeout, text, err)
 		if err == nil {
 			return text, nil
 		}
@@ -437,14 +456,14 @@ func (c *Client) generate(ctx context.Context, prompt string, maxTokensOverride 
 // whichever it rejects first. Each fallback runs at most once per call, so the
 // loop always ends. Any other error, and the last retry's own error, pass
 // through unchanged into the caller's retryability check.
-func (c *Client) retryRefusedParams(ctx context.Context, chatModel, prompt string, maxTokens int, timeout time.Duration, text string, err error) (string, error) {
+func (c *Client) retryRefusedParams(ctx context.Context, chatModel string, content any, maxTokens int, timeout time.Duration, text string, err error) (string, error) {
 	triedCap, triedTemperature := false, false
 	for err != nil {
 		switch {
 		case !triedCap && unsupportedCapParam(err, capModern):
 			triedCap = true
 			c.capName.Store(int32(capLegacy))
-			text, err = c.generateOnceWithCapName(ctx, chatModel, prompt, maxTokens, timeout, capLegacy)
+			text, err = c.generateOnceWithCapName(ctx, chatModel, content, maxTokens, timeout, capLegacy)
 		case !triedTemperature && providerhttp.RefusesParam(err, "temperature"):
 			// Decided on THIS request's error, not on the flag: a concurrent worker
 			// can record the refusal between this request's send and this check, and
@@ -454,7 +473,7 @@ func (c *Client) retryRefusedParams(ctx context.Context, chatModel, prompt strin
 			// whoever stored the refusal first.
 			triedTemperature = true
 			c.temperatureRefused.Record(chatModel)
-			text, err = c.generateOnce(ctx, chatModel, prompt, maxTokens, timeout)
+			text, err = c.generateOnce(ctx, chatModel, content, maxTokens, timeout)
 		default:
 			return text, err
 		}
@@ -462,8 +481,8 @@ func (c *Client) retryRefusedParams(ctx context.Context, chatModel, prompt strin
 	return text, err
 }
 
-func (c *Client) generateOnce(ctx context.Context, chatModel, prompt string, maxTokens int, timeout time.Duration) (string, error) {
-	return c.generateOnceWithCapName(ctx, chatModel, prompt, maxTokens, timeout, c.completionCap())
+func (c *Client) generateOnce(ctx context.Context, chatModel string, content any, maxTokens int, timeout time.Duration) (string, error) {
+	return c.generateOnceWithCapName(ctx, chatModel, content, maxTokens, timeout, c.completionCap())
 }
 
 // completionCap is the spelling this client uses now: the modern one until a
@@ -494,10 +513,10 @@ func unsupportedCapParam(err error, sent completionCapName) bool {
 	return providerhttp.RefusesParam(err, name)
 }
 
-func (c *Client) generateOnceWithCapName(ctx context.Context, chatModel, prompt string, maxTokens int, timeout time.Duration, cap completionCapName) (string, error) {
+func (c *Client) generateOnceWithCapName(ctx context.Context, chatModel string, content any, maxTokens int, timeout time.Duration, cap completionCapName) (string, error) {
 	req := generateRequest{
 		Model:    chatModel,
-		Messages: []generateMessage{{Role: "user", Content: prompt}},
+		Messages: []generateMessage{{Role: "user", Content: content}},
 	}
 	if cap == capLegacy {
 		req.MaxTokens = maxTokens
@@ -535,23 +554,25 @@ func (c *Client) generateOnceWithCapName(ctx context.Context, chatModel, prompt 
 	if len(parsed.Choices) == 0 {
 		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "generation response had no choices", Retryable: false, StatusCode: resp.StatusCode}
 	}
-	text := strings.TrimSpace(contentToText(parsed.Choices[0].Message.Content))
-	if text == "" {
-		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "generation response had empty content", Retryable: false, StatusCode: resp.StatusCode}
+	text, err := contentToText(parsed.Choices[0].Message.Content)
+	if err != nil {
+		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "malformed generation response: " + err.Error(), Retryable: false, StatusCode: resp.StatusCode}
 	}
-	return text, nil
+	return strings.TrimSpace(text), nil
 }
 
 // contentToText accepts either a plain string content or the OpenAI
 // structured content array ([{"type":"text","text":"..."}]) and returns
-// the concatenated text.
-func contentToText(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
+// the concatenated text. A missing or null content, or a content of any
+// other shape, is an error: it holds no answer, so it must not read as an
+// empty one.
+func contentToText(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", errors.New("the message has no content")
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		return s
+		return s, nil
 	}
 	var parts []struct {
 		Type string `json:"type"`
@@ -564,9 +585,9 @@ func contentToText(raw json.RawMessage) string {
 				b.WriteString(p.Text)
 			}
 		}
-		return b.String()
+		return b.String(), nil
 	}
-	return ""
+	return "", errors.New("the message content is neither a string nor an array of parts")
 }
 
 type transcriptionResponse struct {

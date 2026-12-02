@@ -259,6 +259,32 @@ func Generator(p provider.Profile) (model.Generator, error) {
 	}
 }
 
+// Vision builds a model.VisionGenerator for image input (SPEC §8.1.10): kinds
+// openai (endpoint- and model-dependent), anthropic and gemini. The profile must
+// carry a vision model; config validation already rejects a vision binding with
+// none, so an empty model here is a caller error.
+func Vision(p provider.Profile) (model.VisionGenerator, error) {
+	if strings.TrimSpace(p.VisionModel) == "" {
+		return nil, fmt.Errorf("provider profile %q has no vision model", p.Name)
+	}
+	switch p.Kind {
+	case provider.KindOpenAI:
+		c := openai.NewClient(p.BaseURL, p.APIKey)
+		c.DefaultVisionModel = p.VisionModel
+		return c, nil
+	case provider.KindAnthropic:
+		c := anthropic.NewClient(p.BaseURL, p.APIKey)
+		c.DefaultVisionModel = p.VisionModel
+		return c, nil
+	case provider.KindGemini:
+		c := gemini.NewClient(p.BaseURL, p.APIKey)
+		c.DefaultVisionModel = p.VisionModel
+		return c, nil
+	default:
+		return nil, unsupported(p, provider.CapVision)
+	}
+}
+
 // Extractor builds a model.DocumentExtractor for the OCR provider
 // (same mistral client as OCR; ingest uses the DocumentExtractor
 // interface). Docling is a local extractor, not a provider profile,

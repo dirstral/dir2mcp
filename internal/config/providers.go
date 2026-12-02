@@ -9,6 +9,7 @@ package config
 // the CLI wiring (C2-iii) without altering existing behavior.
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -28,6 +29,7 @@ type providerProfileYAML struct {
 	EmbedTextDim   int     `yaml:"embed_text_dim"`
 	EmbedCodeDim   int     `yaml:"embed_code_dim"`
 	ChatModel      string  `yaml:"chat_model"`
+	VisionModel    string  `yaml:"vision_model"`
 	OCRModel       string  `yaml:"ocr_model"`
 	STTModel       string  `yaml:"stt_model"`
 	STTLanguage    string  `yaml:"stt_language"`
@@ -61,7 +63,10 @@ type providersDoc struct {
 	Model     struct {
 		Embed capBindingYAML `yaml:"embed"`
 		Chat  capBindingYAML `yaml:"chat"`
-		OCR   capBindingYAML `yaml:"ocr"`
+		// Vision is image input (SPEC §8.1.10): provider + model only. It
+		// is off until provider names a profile; it is never auto-selected.
+		Vision capBindingYAML `yaml:"vision"`
+		OCR    capBindingYAML `yaml:"ocr"`
 	} `yaml:"model"`
 	// declOrder is the order the profile names appear in the `providers:`
 	// mapping. yaml.v3 decodes the mapping into a Go map, which loses key
@@ -762,7 +767,8 @@ func mergeProfiles(base, user map[string]providerProfileYAML, declOrder []string
 			src string
 		}{
 			{&base.EmbedTextModel, up.EmbedTextModel}, {&base.EmbedCodeModel, up.EmbedCodeModel},
-			{&base.ChatModel, up.ChatModel}, {&base.OCRModel, up.OCRModel},
+			{&base.ChatModel, up.ChatModel}, {&base.VisionModel, up.VisionModel},
+			{&base.OCRModel, up.OCRModel},
 			{&base.STTModel, up.STTModel}, {&base.STTLanguage, up.STTLanguage},
 			{&base.TTSModel, up.TTSModel}, {&base.TTSVoice, up.TTSVoice},
 			{&base.RerankModel, up.RerankModel},
@@ -865,6 +871,7 @@ func toProfiles(merged map[string]providerProfileYAML, getenv func(string) strin
 			EmbedTextDim:   p.EmbedTextDim,
 			EmbedCodeDim:   p.EmbedCodeDim,
 			ChatModel:      p.ChatModel,
+			VisionModel:    p.VisionModel,
 			OCRModel:       p.OCRModel,
 			STTModel:       p.STTModel,
 			STTLanguage:    p.STTLanguage,
@@ -932,6 +939,8 @@ func (r ProviderResolution) explicit(cap provider.Capability) string {
 		return r.doc.Model.Embed.Provider
 	case provider.CapChat:
 		return r.doc.Model.Chat.Provider
+	case provider.CapVision:
+		return r.doc.Model.Vision.Provider
 	case provider.CapOCR:
 		return r.doc.Model.OCR.Provider
 	default:
@@ -947,7 +956,36 @@ func (r ProviderResolution) Resolve(cap provider.Capability) (provider.Profile, 
 	if err != nil {
 		return p, err
 	}
-	return r.applyModelOverrides(cap, p), nil
+	return r.withVisionModel(cap, r.applyModelOverrides(cap, p))
+}
+
+// withVisionModel enforces the vision model rule of SPEC §8.1.10 on a
+// resolved profile: a vision binding needs a known vision model
+// (model.vision.model, else the profile's vision_model), because a chat model
+// is not assumed to read images. Without one the binding is CONFIG_INVALID.
+// Other capabilities pass through unchanged.
+func (r ProviderResolution) withVisionModel(cap provider.Capability, p provider.Profile) (provider.Profile, error) {
+	if cap != provider.CapVision || strings.TrimSpace(p.VisionModel) != "" {
+		return p, nil
+	}
+	return provider.Profile{}, &provider.ConfigError{Capability: cap, Profile: p.Name,
+		Reason: "no vision model is known: set model.vision.model or the profile's vision_model"}
+}
+
+// ResolveVision resolves the vision binding (SPEC §8.1.10). ok is false when
+// vision is off: model.vision.provider is unset, or the named profile has no
+// credential. err is a *provider.ConfigError for a binding that can never
+// work: an unknown profile, a kind that cannot serve vision, or no known
+// vision model.
+func (r ProviderResolution) ResolveVision() (p provider.Profile, ok bool, err error) {
+	p, err = r.Resolve(provider.CapVision)
+	if errors.Is(err, provider.ErrNoProvider) {
+		return provider.Profile{}, false, nil
+	}
+	if err != nil {
+		return provider.Profile{}, false, err
+	}
+	return p, true, nil
 }
 
 // applyModelOverrides overlays model.<cap>.{text_model,code_model,model}
@@ -972,6 +1010,8 @@ func (r ProviderResolution) applyModelOverrides(cap provider.Capability, p provi
 		set(&p.EmbedMultimodal, r.doc.Model.Embed.Multimodal)
 	case provider.CapChat:
 		set(&p.ChatModel, r.doc.Model.Chat.Model)
+	case provider.CapVision:
+		set(&p.VisionModel, r.doc.Model.Vision.Model)
 	case provider.CapOCR:
 		set(&p.OCRModel, r.doc.Model.OCR.Model)
 	}
@@ -988,7 +1028,7 @@ func (r ProviderResolution) ResolveExplicit(cap provider.Capability, explicit st
 	if err != nil {
 		return p, err
 	}
-	return r.applyModelOverrides(cap, p), nil
+	return r.withVisionModel(cap, r.applyModelOverrides(cap, p))
 }
 
 // resolveSTTProfileForCapability resolves the active STT provider profile the
@@ -1185,6 +1225,34 @@ func (c *Config) validateProviderKinds() error {
 		}
 	}
 	return nil
+}
+
+// validateVision fails fast (CONFIG_INVALID) on a model.vision binding that can
+// never work (SPEC §8.1.10): a profile that does not exist, a kind with ❌ in
+// the vision column, or no known vision model. An unset provider is valid
+// (vision is off), and so is a named profile with no credential: vision then
+// stays off, as for every optional capability.
+func (c *Config) validateVision() error {
+	r := c.Providers()
+	_, ok, err := r.ResolveVision()
+	if err != nil || ok {
+		return err
+	}
+	// Vision is off. When a provider is named, Select already rejected an
+	// unknown profile and a kind that cannot serve vision, so the profile only
+	// has no credential. The vision model rule is static (SPEC §8.1.10): a
+	// binding with no known vision model is CONFIG_INVALID with or without a
+	// credential, so check it here too.
+	name := strings.TrimSpace(r.explicit(provider.CapVision))
+	if name == "" {
+		return nil
+	}
+	p, found := r.byName[name]
+	if !found {
+		return nil
+	}
+	_, err = r.withVisionModel(provider.CapVision, r.applyModelOverrides(provider.CapVision, p))
+	return err
 }
 
 // validateSTTLanguageProviders fails fast (CONFIG_INVALID) when a
