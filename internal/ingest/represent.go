@@ -57,6 +57,10 @@ const (
 	// annotations over media (design 0004): time-ranged statements persisted
 	// as one chunk per annotation with a `time` span.
 	RepTypeRecognition = "recognition"
+	// RepTypeCaption is the representation type for the shot captions of a
+	// video (SPEC §8.11.4): one chunk per non-empty caption with the shot's
+	// `time` span, derivation `generated`.
+	RepTypeCaption = "caption"
 )
 
 // TranscriptRepType returns the rep_type for a transcript in the given language.

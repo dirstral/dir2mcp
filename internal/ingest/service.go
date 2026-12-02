@@ -81,6 +81,12 @@ type Service struct {
 	shotDetector shots.Detector
 	shotsMu      sync.Mutex
 	shotsDone    bool // the detector is resolved (also when the result is nil)
+	// captionVision is the vision binding of shot captions (SPEC §8.11),
+	// resolved once on the first captions pass; nil when it is off.
+	captionVision  model.VisionGenerator
+	captionProfile provider.Profile
+	captionsMu     sync.Mutex
+	captionsDone   bool // the binding is resolved (also when the result is nil)
 	// recognizeBackendPID is the managed backend child's pid (0 when dir2mcp
 	// did not launch one); recognizeHealthWait overrides the startup health
 	// deadline (tests).
@@ -308,6 +314,11 @@ type Service struct {
 	// tests set it to supply a deterministic duration without requiring the
 	// ffprobe binary.
 	ProbeDurationFunc func(ctx context.Context, path string) (time.Duration, error)
+
+	// CaptionFrameFunc overrides the keyframe decode of shot captions (SPEC
+	// §8.11.3). Defaults to avutil.ExtractFrameJPEG when nil; tests set it to
+	// supply image bytes without ffmpeg.
+	CaptionFrameFunc func(ctx context.Context, path string, atMS, height int) ([]byte, error)
 
 	// DetectLeadingSilenceFunc overrides leading-silence detection used by the
 	// optional transcript trim (dir2mcp#258, config media.trim_leading_silence).
@@ -2343,6 +2354,10 @@ func (s *Service) finishScan(ctx context.Context, existing, seen map[string]stru
 	// Shot detection is its own step (SPEC §8.10.6): it runs after the
 	// documents, reads only the shot sets, and never fails the scan.
 	s.runShotsPassLogged(ctx, s.isFullReindex())
+	// Captions are their own step too (SPEC §8.11.2). They run after shot
+	// detection in the same scan, so a video whose shots were just detected
+	// is captioned in that scan.
+	s.runCaptionsPassLogged(ctx)
 	s.commitOutputReconciliation(ctx)
 	return nil
 }
@@ -2949,6 +2964,9 @@ func (s *Service) processDocument(ctx context.Context, f DiscoveredFile, secretP
 	if err := s.refreshDocID(ctx, &doc); err != nil {
 		return err
 	}
+	// A caption representation describes the media it was made from. Changed
+	// media retires it now, also while captions are off (SPEC §8.11.4).
+	s.retireCaptionsOnMediaChange(ctx, doc)
 
 	// Apply the #426 initial-status accounting. indexedPending tracks the ok case
 	// so it is credited only at each point below where no further rep work can
