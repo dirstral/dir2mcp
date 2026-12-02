@@ -580,6 +580,28 @@ func TestCaptions0105_StopRuleIgnoresFailuresBeforeTheRequest(t *testing.T) {
 	}
 }
 
+func TestCaptions0105_StopRuleIgnoresErrorsWithNoStatus(t *testing.T) {
+	var rule captions.StopRule
+	observeBadRequests(t, &rule, captions.BadRequestStopAfter-1)
+	// The adapter refused the request before it was sent, and a transport
+	// error got no answer: neither is a provider answer.
+	for _, err := range []error{
+		&model.ProviderError{Code: "OPENAI_FAILED", Message: "vision image 0 is too large"},
+		&model.ProviderError{Code: "OPENAI_FAILED", Message: "connection reset", Retryable: true},
+	} {
+		if rule.Observe(err) != nil || rule.Stopped() {
+			t.Fatalf("%v stopped the step", err)
+		}
+	}
+	if rule.Observe(captionBadRequest) == nil {
+		t.Fatal("an error with no status must not break the row of 400s")
+	}
+	var auth captions.StopRule
+	if auth.Observe(&model.ProviderError{Code: "GEMINI_AUTH", Message: "missing Gemini API key"}) == nil {
+		t.Fatal("an auth error with no status must still stop the step at once")
+	}
+}
+
 func TestCaptions0105_BadRequestsStopAfterTen(t *testing.T) {
 	t.Parallel()
 	// Twenty shots of 500 ms: the shortest shot that min_shot_s keeps.

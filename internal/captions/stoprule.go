@@ -38,9 +38,11 @@ func (r *StopRule) Stopped() bool {
 //   - An authentication error, or a status of 401, 403 or 404, stops the step
 //     at once: a wrong key, or a model that the endpoint does not serve.
 //   - A status of 400 stops it only after BadRequestStopAfter of them
-//     in a row. A success, or any other provider error, breaks the row.
+//     in a row. A success, or a provider error with another status, breaks
+//     the row.
 //   - A failure before the request (a frame decode, an image over the bound)
-//     is not a provider answer and changes nothing.
+//     or with no HTTP status (a transport error) is not a provider answer and
+//     changes nothing.
 func (r *StopRule) Observe(err error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -59,6 +61,11 @@ func (r *StopRule) Observe(err error) error {
 	case stopsAtOnce(pe):
 		r.stopped = true
 		return err
+	case pe.StatusCode == 0:
+		// No HTTP status: the request got no answer (a transport error) or
+		// was never sent (the adapter refused it). That is not a provider
+		// answer, so it neither adds to nor breaks a row of 400s.
+		return nil
 	case pe.StatusCode == 400:
 		r.badRequests++
 		if r.badRequests >= BadRequestStopAfter {
