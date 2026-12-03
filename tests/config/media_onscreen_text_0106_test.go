@@ -189,12 +189,15 @@ func TestMediaOnscreenText0106_SnapshotRoundTrips(t *testing.T) {
 
 // TestMediaOnscreenText0106_SnapshotDropsSecretsOfAnInvalidBaseURL covers a
 // base_url that validation accepts only because the engine is off: a relative
-// URL with a token, and a value that does not parse. The snapshot never holds
-// the token. The shots base_url uses the same rule.
+// URL with a token, a value that does not parse, an opaque URL and another
+// scheme. Only an absolute http(s) URL with a host is persisted, so the
+// snapshot never holds the token. The shots base_url uses the same rule.
 func TestMediaOnscreenText0106_SnapshotDropsSecretsOfAnInvalidBaseURL(t *testing.T) {
 	for _, tc := range []struct{ name, raw, want string }{
-		{"relative with a query", "/ocr?token=example-secret#frag", "/ocr"},
+		{"relative with a query", "/ocr?token=example-secret#frag", ""},
 		{"does not parse", "http://[::1%zz/ocr?token=example-secret", ""},
+		{"opaque with credentials", "http:user:example-secret@host/ocr", ""},
+		{"not http", "ftp://host/ocr?token=example-secret", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := onscreenLoad(t, "version: 1\n")

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -367,5 +368,80 @@ func TestOnscreen0106_PersistentTextAlternatingPositions(t *testing.T) {
 	// At share 0.3 one position (n/3 frames) reaches 0.3 * n.
 	if got := onscreen.PersistentTexts(frames, n, 0.3); !got["BREAKING"] {
 		t.Fatal("one of three alternating places supports n/3 frames, which reaches share 0.3")
+	}
+}
+
+// TestOnscreen0106_ClientRefusesRedirects covers a backend that answers with a
+// redirect. The client does not follow it: the request body names a local
+// media path, so it never reaches another origin, and a 3xx is a status other
+// than 200, so the read fails (SPEC §8.12.8).
+func TestOnscreen0106_ClientRefusesRedirects(t *testing.T) {
+	var elsewhere int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		elsewhere++
+		_, _ = io.WriteString(w, `{"engine": {"name": "p", "version": "1"}, "frames": []}`)
+	}))
+	defer target.Close()
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/ocr", code)
+		}))
+		_, err := onscreen.NewClient(srv.URL).Read(context.Background(), "/media/news.mp4", []int{1000}, 720)
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), "status") {
+			t.Fatalf("redirect %d: err = %v, want a status failure", code, err)
+		}
+	}
+	if elsewhere != 0 {
+		t.Fatalf("the redirect target got %d request(s), want none", elsewhere)
+	}
+}
+
+// TestOnscreen0106_TransportErrorsHoldNoURL covers a transport error whose
+// cause repeats a URL: a malformed Location header. The error names no part
+// of it.
+func TestOnscreen0106_TransportErrorsHoldNoURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "http://[::1%zz/ocr?token=example-secret")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	_, err := onscreen.NewClient(srv.URL+"?token=abc").Read(context.Background(), "/media/news.mp4", []int{1000}, 720)
+	if err == nil {
+		t.Fatal("Read accepted a redirect with a malformed Location")
+	}
+	if msg := err.Error(); strings.Contains(msg, "example-secret") || strings.Contains(msg, "token=abc") {
+		t.Fatalf("the error repeats URL text: %v", err)
+	}
+	// A cancelled context stays a cancellation.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := onscreen.NewClient(srv.URL).Read(ctx, "/media/news.mp4", []int{1000}, 720); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled read: err = %v, want context.Canceled", err)
+	}
+}
+
+// TestOnscreen0106_TimeMustBeAnExactInteger covers t_ms values: an integer in
+// another form (1000.0, 1e3) is the same time, a value that only rounds to a
+// requested time is not, and a time above the 32-bit range is valid.
+func TestOnscreen0106_TimeMustBeAnExactInteger(t *testing.T) {
+	line := `[{"text": "Jane Roe", "box": [0.1, 0.7, 0.6, 0.8], "score": 0.9}]`
+	big := 3000000000
+	body := `{"engine": {"name": "p", "version": "1"}, "frames": [` +
+		`{"t_ms": 1000.00000000000001, "lines": ` + line + `},` +
+		`{"t_ms": 1000.0, "lines": ` + line + `},` +
+		`{"t_ms": 2e3, "lines": ` + line + `},` +
+		`{"t_ms": 3000000000, "lines": ` + line + `}]}`
+	_, frames, err := onscreen.Parse([]byte(body), []int{1000, 2000, big}, 0.6)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	var got []int
+	for _, f := range frames {
+		got = append(got, f.TMS)
+	}
+	// 1000.00000000000001 is dropped, so the later 1000.0 frame claims 1000.
+	if !reflect.DeepEqual(got, []int{1000, 2000, big}) {
+		t.Fatalf("kept times = %v, want [1000 2000 %d]", got, big)
 	}
 }

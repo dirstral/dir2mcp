@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/dirstral/dir2mcp/internal/protocol"
 )
 
 // MaxResponseBytes bounds the /ocr response that the daemon reads (SPEC
@@ -25,9 +28,11 @@ type Client struct {
 
 // NewClient builds a served client. Like the recognition and shots clients it
 // carries no client-level timeout: the per-video bound arrives on the context
-// (SPEC §8.12.4, the same rules as §8.10.3).
+// (SPEC §8.12.4, the same rules as §8.10.3). It never follows a redirect: the
+// request body names a local media path, and a 3xx is a status other than
+// 200, so it is a failure (§8.12.8).
 func NewClient(baseURL string) *Client {
-	return &Client{endpoint: Endpoint(baseURL), client: &http.Client{}}
+	return &Client{endpoint: Endpoint(baseURL), client: &http.Client{CheckRedirect: protocol.RefuseRedirect}}
 }
 
 // Endpoint appends /ocr to the PATH of base_url and keeps its query, so
@@ -41,6 +46,25 @@ func Endpoint(baseURL string) string {
 		return strings.TrimRight(raw, "/") + "/ocr"
 	}
 	return u.JoinPath("ocr").String()
+}
+
+// transportError reports a failed request with no URL text. A *url.Error
+// repeats the request URL, and its cause can repeat a Location header; a
+// base_url or a Location can carry a token. Only the classifications that an
+// operator needs stay: cancellation, an expired bound, and a network error
+// (its text names the operation and the address, never a query).
+func transportError(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("onscreen_text: backend request cancelled: %w", context.Canceled)
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("onscreen_text: backend request timed out: %w", context.DeadlineExceeded)
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return fmt.Errorf("onscreen_text: backend request: %s: %s", opErr.Op, opErr.Err)
+	}
+	return errors.New("onscreen_text: backend request failed in transport")
 }
 
 // Response is one successful response: the engine identity and the body as
@@ -77,13 +101,7 @@ func (c *Client) Read(ctx context.Context, absPath string, times []int, imageHei
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.client.Do(req)
 	if err != nil {
-		// A *url.Error repeats the request URL, and a base_url can carry a
-		// token in its query. Report the operation and the cause only.
-		var uerr *url.Error
-		if errors.As(err, &uerr) {
-			return Response{}, fmt.Errorf("onscreen_text: backend request: %s: %w", uerr.Op, uerr.Err)
-		}
-		return Response{}, fmt.Errorf("onscreen_text: backend request: %w", err)
+		return Response{}, transportError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {

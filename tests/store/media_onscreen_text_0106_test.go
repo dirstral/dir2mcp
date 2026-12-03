@@ -111,3 +111,27 @@ func TestOnscreenText0106_StoreTombstoneDeletesTheRow(t *testing.T) {
 		t.Fatalf("a tombstoned document got a row back: found=%v err=%v", found, err)
 	}
 }
+
+// TestOnscreenText0106_StoreRevisionMovesForward covers two successful
+// responses stored within one second. Each replacement moves created_unix
+// forward, so a build that recorded the first revision sees the second one
+// as new (SPEC §8.12.7).
+func TestOnscreenText0106_StoreRevisionMovesForward(t *testing.T) {
+	st := newTestStore(t)
+	doc := seedCaptionDoc(t, st, "news.mp4")
+	row := store.OnscreenTextRow{DocID: doc.DocID, ContentHash: "c1", RequestHash: "r1",
+		EngineJSON: `{"name":"paddle","version":"3.0"}`, CreatedUnix: 100}
+	putOnscreen(t, st, row, `{"engine":{},"frames":[]}`)
+	first := onscreenRowOf(t, st, doc.DocID).CreatedUnix
+	putOnscreen(t, st, row, `{"engine":{},"frames":[{"t_ms":1000,"lines":[]}]}`)
+	second := onscreenRowOf(t, st, doc.DocID).CreatedUnix
+	if first != 100 || second <= first {
+		t.Fatalf("created_unix = %d then %d, want 100 then a larger value", first, second)
+	}
+	// A later clock still wins.
+	row.CreatedUnix = 500
+	putOnscreen(t, st, row, `{"engine":{},"frames":[]}`)
+	if got := onscreenRowOf(t, st, doc.DocID).CreatedUnix; got != 500 {
+		t.Fatalf("created_unix = %d, want 500", got)
+	}
+}

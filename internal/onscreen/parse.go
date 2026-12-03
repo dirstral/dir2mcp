@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -205,11 +206,25 @@ func jsonNumber(raw json.RawMessage) (float64, bool) {
 	return n, true
 }
 
-// jsonInt reads a JSON number whose value is an integer, so 1000 and 1000.0
-// are the same time. ok is false for any other value.
+// jsonInt reads a JSON number whose exact value is an integer that fits an
+// int, so 1000, 1000.0 and 1e3 are the same time. The check runs on the
+// decimal text, not on a float64: 1000.00000000000001 is not 1000, although
+// a float64 rounds it to 1000. ok is false for any other value.
 func jsonInt(raw json.RawMessage) (int, bool) {
-	n, ok := jsonNumber(raw)
-	if !ok || n != math.Trunc(n) || math.Abs(n) > math.MaxInt32 {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) {
+		return 0, false
+	}
+	var num json.Number
+	if err := json.Unmarshal(raw, &num); err != nil {
+		return 0, false
+	}
+	r, ok := new(big.Rat).SetString(num.String())
+	if !ok || !r.IsInt() || !r.Num().IsInt64() {
+		return 0, false
+	}
+	n := r.Num().Int64()
+	if n > math.MaxInt || n < math.MinInt {
 		return 0, false
 	}
 	return int(n), true

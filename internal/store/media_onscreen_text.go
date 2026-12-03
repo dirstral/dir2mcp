@@ -59,7 +59,9 @@ func (s *SQLiteStore) OnscreenTextResponse(ctx context.Context, docID int64) ([]
 }
 
 // PutOnscreenText stores a successful response and clears a failure mark
-// (SPEC §5.9): the row of the document is replaced in one statement. The
+// (SPEC §5.9): the row of the document is replaced in one statement. Each
+// replacement moves created_unix forward by at least one, also within one
+// second, so it names the response revision that a build read (§8.12.7). The
 // statement is guarded by the active-document check, so a document that a
 // delete tombstoned during the request gets no row back.
 func (s *SQLiteStore) PutOnscreenText(ctx context.Context, row OnscreenTextRow, response []byte) error {
@@ -74,7 +76,7 @@ func (s *SQLiteStore) PutOnscreenText(ctx context.Context, row OnscreenTextRow, 
 		ON CONFLICT(doc_id) DO UPDATE SET
 		  content_hash = excluded.content_hash, request_hash = excluded.request_hash,
 		  engine_json = excluded.engine_json, response = excluded.response,
-		  created_unix = excluded.created_unix, failed_unix = 0`,
+		  created_unix = MAX(excluded.created_unix, media_onscreen_text.created_unix + 1), failed_unix = 0`,
 		row.DocID, row.ContentHash, row.RequestHash, row.EngineJSON, response, row.CreatedUnix, row.DocID)
 	return err
 }

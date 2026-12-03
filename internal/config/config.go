@@ -6661,14 +6661,15 @@ func persistableShotsBaseURL(raw string) string {
 		return ""
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil {
-		// A value that does not parse can still hold a token or user
-		// information. Validation rejects it for a step that is on, and a
-		// step that is off does not need it, so it is not persisted.
+	if err != nil || u.Opaque != "" || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		// Only an absolute http(s) URL with a host is persisted. Any other
+		// value (one that does not parse, an opaque form such as
+		// http:user:pw@host, a relative path) can hold a token or user
+		// information in a part that the strip below does not reach.
+		// Validation rejects it for a step that is on, and a step that is
+		// off does not need it.
 		return ""
 	}
-	// A URL with no host (a relative value, which passes validation while
-	// the step is off) loses its query, fragment and user information too.
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
 	return u.String()
 }
