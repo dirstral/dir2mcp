@@ -6,8 +6,9 @@
 // exchange groups:
 //
 //   - hybrid (the default): the hybrid post-quantum group X25519MLKEM768 is
-//     supported and preferred, and X25519 is accepted from a client that does
-//     not offer the hybrid group;
+//     supported and preferred. A client that does not offer it gets the
+//     classical X25519, or P-256 when it offers neither (a client restricted
+//     to FIPS-approved groups, for example);
 //   - hybrid_only: X25519MLKEM768 only. A client that does not offer it fails
 //     the handshake.
 //
@@ -51,7 +52,8 @@ func NormalizeKeyExchange(value string) (string, error) {
 
 // CurvePreferences returns the key exchange groups of a mode. crypto/tls
 // ignores the order of the list and always prefers a post-quantum group, so
-// X25519MLKEM768 is preferred whenever the client offers it.
+// X25519MLKEM768 is preferred whenever the client offers it, and X25519 is
+// preferred to P-256.
 func CurvePreferences(keyExchange string) ([]tls.CurveID, error) {
 	mode, err := NormalizeKeyExchange(keyExchange)
 	if err != nil {
@@ -60,7 +62,7 @@ func CurvePreferences(keyExchange string) ([]tls.CurveID, error) {
 	if mode == KeyExchangeHybridOnly {
 		return []tls.CurveID{tls.X25519MLKEM768}, nil
 	}
-	return []tls.CurveID{tls.X25519MLKEM768, tls.X25519}, nil
+	return []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256}, nil
 }
 
 // ServerConfig returns the listener's *tls.Config for one certificate and a
@@ -101,7 +103,7 @@ func LoadServerConfig(certFile, keyFile, keyExchange string) (*tls.Config, error
 // separated list of name=value pairs, and the last pair for a name wins, as
 // in the runtime's own parser (which does not trim white space). With
 // the group removed, crypto/tls cannot offer it even when CurvePreferences
-// lists it: the hybrid mode then uses X25519 only, and hybrid_only fails every
+// lists it: the hybrid mode then uses X25519 or P-256, and hybrid_only fails every
 // handshake.
 func HybridDisabledByGODEBUG(godebug string) bool {
 	disabled := false

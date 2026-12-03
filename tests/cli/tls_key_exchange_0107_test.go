@@ -234,7 +234,7 @@ func TestUpTLS0107_WarnsWhenGODEBUGRemovesHybrid(t *testing.T) {
 		wantWarn string
 	}{
 		{"hybrid_only listener", "tlsmlkem=0", "hybrid_only", true, "refuses every handshake"},
-		{"hybrid listener", "http2client=0,tlsmlkem=0", "hybrid", true, "the TLS listener accepts X25519 only"},
+		{"hybrid listener", "http2client=0,tlsmlkem=0", "hybrid", true, "the TLS listener accepts the classical X25519 and P-256 only"},
 		{"no listener", "tlsmlkem=0", "hybrid", false, "outbound HTTPS uses a classical key exchange"},
 		{"setting not present", "http2client=0", "hybrid_only", true, ""},
 		{"last setting wins", "tlsmlkem=0,tlsmlkem=1", "hybrid_only", true, ""},

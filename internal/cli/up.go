@@ -303,7 +303,7 @@ func (a *App) applyTLSConfig(cfg *config.Config, opts upOptions) (tlsCertFile, t
 // hybrid post-quantum group X25519MLKEM768 from Go's TLS library (bs-009
 // "TLS": the implementation SHOULD warn). crypto/tls then cannot offer the
 // group, even where the listener config lists it: outbound HTTPS and the
-// hybrid listener use X25519 only, and a hybrid_only listener fails every
+// hybrid listener use a classical group, and a hybrid_only listener fails every
 // handshake. The warning names no secret.
 func (a *App) warnHybridKeyExchangeDisabled(cfg config.Config, tlsEnabled, quiet bool) {
 	if quiet || !tlspolicy.HybridDisabledByGODEBUG(os.Getenv("GODEBUG")) {
@@ -314,7 +314,7 @@ func (a *App) warnHybridKeyExchangeDisabled(cfg config.Config, tlsEnabled, quiet
 		if mode, err := tlspolicy.NormalizeKeyExchange(cfg.ServerTLSKeyExchange); err == nil && mode == tlspolicy.KeyExchangeHybridOnly {
 			effect += ", and the TLS listener (server.tls.key_exchange: hybrid_only) refuses every handshake"
 		} else {
-			effect += ", and the TLS listener accepts X25519 only"
+			effect += ", and the TLS listener accepts the classical X25519 and P-256 only"
 		}
 	}
 	writef(a.stderr, "warning: GODEBUG tlsmlkem=0 removes the post-quantum key exchange X25519MLKEM768: %s\n", effect)

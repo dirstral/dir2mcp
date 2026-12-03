@@ -17,9 +17,9 @@ func TestTLSPolicy0107_ServerConfig(t *testing.T) {
 		mode string
 		want []tls.CurveID
 	}{
-		{"", []tls.CurveID{tls.X25519MLKEM768, tls.X25519}},
-		{"hybrid", []tls.CurveID{tls.X25519MLKEM768, tls.X25519}},
-		{" Hybrid ", []tls.CurveID{tls.X25519MLKEM768, tls.X25519}},
+		{"", []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256}},
+		{"hybrid", []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256}},
+		{" Hybrid ", []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256}},
 		{"hybrid_only", []tls.CurveID{tls.X25519MLKEM768}},
 	} {
 		cfg, err := tlspolicy.ServerConfig(tls.Certificate{}, tc.mode)

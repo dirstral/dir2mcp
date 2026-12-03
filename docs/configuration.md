@@ -1661,13 +1661,13 @@ server:
 
 - The listener accepts **TLS 1.3 only**. A client that offers only TLS 1.2 or an earlier version fails the handshake. TLS 1.2 has no post-quantum key exchange, so an attacker could record the traffic now and decrypt it later with a quantum computer.
 - `server.tls.key_exchange` selects the key exchange groups:
-  - `hybrid` (the default): the listener prefers the hybrid post-quantum group `X25519MLKEM768` (ML-KEM-768 with X25519). A client that does not offer it gets `X25519`. The listener offers these two groups and no other, so a client that offers only `P-256` fails the handshake.
+  - `hybrid` (the default): the listener prefers the hybrid post-quantum group `X25519MLKEM768` (ML-KEM-768 with X25519). A client that does not offer it gets the classical `X25519`, or `P-256` when it offers neither (a client restricted to FIPS-approved groups, for example). The listener offers these three groups and no other.
   - `hybrid_only`: the listener accepts `X25519MLKEM768` only. A client that does not offer it fails the handshake. The connection keeps the X25519 half, so it is never weaker than `hybrid`.
   - No value selects a pure post-quantum group.
   - Another value stops `dir2mcp up` with `TLS_CONFIG_INVALID`. The value is checked also when no certificate is set.
 - The flat spellings `server_tls_key_exchange` and `tls_key_exchange` work too, as for the certificate keys.
 - Only an `X25519MLKEM768` connection resists a later quantum attack on its key exchange. An `X25519` connection, which `hybrid` still accepts, does not. Chrome, Firefox, curl with OpenSSL 3.5 or later, and Go 1.24 or later offer `X25519MLKEM768`. Use `hybrid_only` only when you know that every client offers it.
-- `GODEBUG=tlsmlkem=0` removes `X25519MLKEM768` from Go's TLS library. `dir2mcp up` then writes a warning at startup: the `hybrid` listener falls back to `X25519`, outbound HTTPS falls back to the classical groups (`X25519` or `P-256`, as the server chooses), and a `hybrid_only` listener refuses every handshake.
+- `GODEBUG=tlsmlkem=0` removes `X25519MLKEM768` from Go's TLS library. `dir2mcp up` then writes a warning at startup: the `hybrid` listener falls back to `X25519` or `P-256`, outbound HTTPS falls back to the classical groups (`X25519` or `P-256`, as the server chooses), and a `hybrid_only` listener refuses every handshake.
 - The certificate and its signature algorithm (RSA, ECDSA) are your choice. Move to an ML-DSA certificate when Go's TLS library and your CA support one.
 - When a reverse proxy or a tunnel terminates TLS in front of dir2mcp, these settings do not apply to that hop. See [TLS at a proxy or tunnel](deployment.md#tls-at-a-proxy-or-tunnel).
 

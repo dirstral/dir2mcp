@@ -164,6 +164,7 @@ func TestTLSListener0107_HybridPrefersMLKEM(t *testing.T) {
 				nil, // the Go default, which offers X25519MLKEM768
 				{tls.X25519MLKEM768, tls.X25519},
 				{tls.X25519, tls.X25519MLKEM768},
+				{tls.CurveP256, tls.X25519, tls.X25519MLKEM768},
 				{tls.X25519MLKEM768},
 			} {
 				state, err := tls0107Dial(addr, pool, tls.VersionTLS13, 0, curves)
@@ -215,19 +216,32 @@ func TestTLSListener0107_HybridAcceptsX25519(t *testing.T) {
 }
 
 // TestTLSListener0107_HybridOfferedGroupsAreExact: the hybrid listener sets
-// its groups explicitly: X25519MLKEM768 and X25519, and nothing else. A
-// client that offers neither (only P-256, or only the P-256 hybrid that Go
-// offers by default) fails the handshake.
+// its groups explicitly: X25519MLKEM768, X25519 and P-256, and nothing else.
+// A P-256-only client negotiates P-256, a client with X25519 and P-256 gets
+// X25519, and a client that offers only the P-256 hybrid (which the listener
+// does not list) fails the handshake.
 func TestTLSListener0107_HybridOfferedGroupsAreExact(t *testing.T) {
 	// Go reads GODEBUG at run time: tlsmlkem=0 from the caller would remove
 	// the hybrid group, so the test sets the default.
 	t.Setenv("GODEBUG", "")
 	addr, pool := tls0107Listener(t, "hybrid")
-	for _, curves := range [][]tls.CurveID{{tls.CurveP256}, {tls.SecP256r1MLKEM768}} {
-		state, err := tls0107Dial(addr, pool, tls.VersionTLS13, 0, curves)
-		if err == nil {
-			t.Fatalf("a client with curves %v connected with %v; want a failed handshake", curves, state.CurveID)
+	for _, tc := range []struct {
+		curves []tls.CurveID
+		want   tls.CurveID
+	}{
+		{[]tls.CurveID{tls.CurveP256}, tls.CurveP256},
+		{[]tls.CurveID{tls.CurveP256, tls.X25519}, tls.X25519},
+	} {
+		state, err := tls0107Dial(addr, pool, tls.VersionTLS13, 0, tc.curves)
+		if err != nil {
+			t.Fatalf("a client with curves %v failed the handshake: %v", tc.curves, err)
 		}
+		if state.CurveID != tc.want {
+			t.Fatalf("a client with curves %v negotiated %v, want %v", tc.curves, state.CurveID, tc.want)
+		}
+	}
+	if state, err := tls0107Dial(addr, pool, tls.VersionTLS13, 0, []tls.CurveID{tls.SecP256r1MLKEM768}); err == nil {
+		t.Fatalf("a SecP256r1MLKEM768-only client connected with %v; want a failed handshake", state.CurveID)
 	}
 }
 
