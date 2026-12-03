@@ -973,6 +973,17 @@ CREATE TABLE IF NOT EXISTS media_shot_captions (
   FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS media_onscreen_text (
+  doc_id INTEGER PRIMARY KEY,
+  content_hash TEXT NOT NULL DEFAULT '',
+  request_hash TEXT NOT NULL DEFAULT '',
+  engine_json TEXT NOT NULL DEFAULT '',
+  response BLOB,
+  created_unix INTEGER NOT NULL DEFAULT 0,
+  failed_unix INTEGER NOT NULL DEFAULT 0,
+  FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS mcp_sessions (
   session_id TEXT PRIMARY KEY,
   created_unix INTEGER NOT NULL,

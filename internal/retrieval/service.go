@@ -6077,7 +6077,8 @@ func matchFilters(hit model.SearchHit, query model.SearchQuery) bool {
 	// rides on the same annotation check. A shot caption hit (SPEC §8.11.4)
 	// carries entities and attributes but never an event or sources, so it is
 	// selected by the first two filters only, and its entity names match
-	// literally.
+	// literally. An on-screen text hit (SPEC §8.12.6) carries at most the
+	// attribute `role`, so only the attribute filter can select it.
 	if !(model.Filter{
 		Entities: query.Entities, Events: query.Events, Attributes: query.Attributes,
 		Sources: query.Sources, EditorialEntities: query.EditorialEntities,
