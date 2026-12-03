@@ -7,7 +7,7 @@
 - `--public` with `--auth none` is rejected unless `--force-insecure` is set
 - Browser origins are allowlisted (localhost defaults + explicit additions)
 - When dir2mcp terminates TLS itself (`--tls-cert` and `--tls-key`), the listener accepts TLS 1.3 only and prefers the hybrid post-quantum key exchange `X25519MLKEM768`. `server.tls.key_exchange: hybrid_only` refuses every client that does not offer it. See [TLS](configuration.md#tls-servertls)
-- Outbound HTTPS (providers, the x402 facilitator, a remote daemon) uses the TLS defaults of Go's library: TLS 1.2 or later, with `X25519MLKEM768` offered first. No client sets its own key exchange groups or a lower minimum version
+- Outbound HTTPS (providers, the x402 facilitator, a remote daemon) uses the TLS defaults of Go's library: TLS 1.2 or later, with `X25519MLKEM768` offered first. No client sets its own key exchange groups or a lower minimum version. `GODEBUG=tlsmlkem=0` removes `X25519MLKEM768`, and outbound HTTPS then has no post-quantum protection; `dir2mcp up` warns about it
 - By default the server does not index its own configuration: `.dir2mcp.yaml`, `.env` and `.env.local` are in the default `security.path_excludes` (with `.git/`, `.dir2mcp/`, keys and certificates), so a key in any of them does not become a searchable or citable document. A `security.path_excludes` list in your config replaces the defaults, so copy these patterns into it when you set one. (`.env` and `.env.*` files are also skipped by classification, whatever the list says; `.dir2mcp.yaml` depends on the list.)
 - The MCP clients (the `ask`/`search`/`open-file`/`list-files` shims and the
   ElevenLabs bridge) buffer at most 64 MiB of one upstream response. A larger

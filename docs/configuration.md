@@ -1667,7 +1667,7 @@ server:
   - Another value stops `dir2mcp up` with `TLS_CONFIG_INVALID`. The value is checked also when no certificate is set.
 - The flat spellings `server_tls_key_exchange` and `tls_key_exchange` work too, as for the certificate keys.
 - Only an `X25519MLKEM768` connection resists a later quantum attack on its key exchange. An `X25519` connection, which `hybrid` still accepts, does not. Chrome, Firefox, curl with OpenSSL 3.5 or later, and Go 1.24 or later offer `X25519MLKEM768`. Use `hybrid_only` only when you know that every client offers it.
-- `GODEBUG=tlsmlkem=0` removes `X25519MLKEM768` from Go's TLS library. `dir2mcp up` then writes a warning at startup: the `hybrid` listener and outbound HTTPS fall back to `X25519`, and a `hybrid_only` listener refuses every handshake.
+- `GODEBUG=tlsmlkem=0` removes `X25519MLKEM768` from Go's TLS library. `dir2mcp up` then writes a warning at startup: the `hybrid` listener falls back to `X25519`, outbound HTTPS falls back to the classical groups (`X25519` or `P-256`, as the server chooses), and a `hybrid_only` listener refuses every handshake.
 - The certificate and its signature algorithm (RSA, ECDSA) are your choice. Move to an ML-DSA certificate when Go's TLS library and your CA support one.
 - When a reverse proxy or a tunnel terminates TLS in front of dir2mcp, these settings do not apply to that hop. See [TLS at a proxy or tunnel](deployment.md#tls-at-a-proxy-or-tunnel).
 

@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -111,6 +112,10 @@ func checkConfigAssign0107(assign *ast.AssignStmt, tlsName string, report func(a
 			continue
 		}
 		switch sel.Sel.Name {
+		case "Certificates", "GetCertificate", "GetConfigForClient":
+			// The same fields as in checkConfigLiteral0107: a config built
+			// empty and filled field by field is still a server config.
+			report(sel, "a server tls.Config ("+sel.Sel.Name+") is built outside internal/tlspolicy")
 		case "CurvePreferences":
 			report(sel, "CurvePreferences can remove the post-quantum hybrid group")
 		case "MinVersion":
@@ -180,4 +185,37 @@ func isLowTLSVersion0107(expr ast.Expr, tlsName string) bool {
 func isEmptyString0107(expr ast.Expr) bool {
 	lit, ok := expr.(*ast.BasicLit)
 	return ok && lit.Kind == token.STRING && (lit.Value == `""` || lit.Value == "``")
+}
+
+// TestTLSConfig0107_GuardCatchesFieldAssignments checks the guard itself: a
+// server config built empty and then filled field by field is reported, as a
+// literal with the same fields is.
+func TestTLSConfig0107_GuardCatchesFieldAssignments(t *testing.T) {
+	src := `package x
+
+import "crypto/tls"
+
+func build(cert tls.Certificate) *tls.Config {
+	cfg := &tls.Config{}
+	cfg.Certificates = []tls.Certificate{cert}
+	cfg.GetCertificate = nil
+	cfg.GetConfigForClient = nil
+	cfg.MinVersion = tls.VersionTLS10
+	return cfg
+}
+`
+	path := filepath.Join(t.TempDir(), "x.go")
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := tlsViolations0107(t, path, "x.go")
+	want := []string{
+		"x.go:7: a server tls.Config (Certificates) is built outside internal/tlspolicy",
+		"x.go:8: a server tls.Config (GetCertificate) is built outside internal/tlspolicy",
+		"x.go:9: a server tls.Config (GetConfigForClient) is built outside internal/tlspolicy",
+		"x.go:10: MinVersion is below the library default (TLS 1.2)",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("violations:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
 }
