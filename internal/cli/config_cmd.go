@@ -255,7 +255,7 @@ func (a *App) runConfigInit(global globalOptions, args []string) int {
 	} else {
 		existing, err := config.LoadFile(configPath)
 		if err != nil {
-			writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config file: %v", err))
+			writeCLIErrorWithCode(a.stderr, global.jsonOutput, exitConfigInvalid, configErrorCode(err), fmt.Sprintf("load config file: %v", err))
 			return exitConfigInvalid
 		}
 		cfg = existing

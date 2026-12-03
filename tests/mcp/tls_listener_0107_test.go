@@ -133,6 +133,9 @@ var tls0107Modes = []struct {
 // TestTLSListener0107_RefusesTLS12: a client that offers only TLS 1.2 fails
 // the handshake in every mode, also with a group that TLS 1.2 can use.
 func TestTLSListener0107_RefusesTLS12(t *testing.T) {
+	// Go reads GODEBUG at run time: tlsmlkem=0 from the caller would remove
+	// the hybrid group, so the test sets the default.
+	t.Setenv("GODEBUG", "")
 	for _, mode := range tls0107Modes {
 		t.Run(mode.name, func(t *testing.T) {
 			addr, pool := tls0107Listener(t, mode.keyExchange)
@@ -151,6 +154,9 @@ func TestTLSListener0107_RefusesTLS12(t *testing.T) {
 // offers X25519MLKEM768 negotiates it, whatever order the client lists its
 // groups in. An HTTP request over the connection reaches the MCP server.
 func TestTLSListener0107_HybridPrefersMLKEM(t *testing.T) {
+	// Go reads GODEBUG at run time: tlsmlkem=0 from the caller would remove
+	// the hybrid group, so the test sets the default.
+	t.Setenv("GODEBUG", "")
 	for _, keyExchange := range []string{"", "hybrid", "HYBRID"} {
 		t.Run("mode "+keyExchange, func(t *testing.T) {
 			addr, pool := tls0107Listener(t, keyExchange)
@@ -195,6 +201,9 @@ func TestTLSListener0107_HybridPrefersMLKEM(t *testing.T) {
 // TestTLSListener0107_HybridAcceptsX25519: in hybrid mode a TLS 1.3 client
 // without the hybrid group falls back to X25519.
 func TestTLSListener0107_HybridAcceptsX25519(t *testing.T) {
+	// Go reads GODEBUG at run time: tlsmlkem=0 from the caller would remove
+	// the hybrid group, so the test sets the default.
+	t.Setenv("GODEBUG", "")
 	addr, pool := tls0107Listener(t, "hybrid")
 	state, err := tls0107Dial(addr, pool, tls.VersionTLS13, 0, []tls.CurveID{tls.X25519})
 	if err != nil {
@@ -210,6 +219,9 @@ func TestTLSListener0107_HybridAcceptsX25519(t *testing.T) {
 // client that offers neither (only P-256, or only the P-256 hybrid that Go
 // offers by default) fails the handshake.
 func TestTLSListener0107_HybridOfferedGroupsAreExact(t *testing.T) {
+	// Go reads GODEBUG at run time: tlsmlkem=0 from the caller would remove
+	// the hybrid group, so the test sets the default.
+	t.Setenv("GODEBUG", "")
 	addr, pool := tls0107Listener(t, "hybrid")
 	for _, curves := range [][]tls.CurveID{{tls.CurveP256}, {tls.SecP256r1MLKEM768}} {
 		state, err := tls0107Dial(addr, pool, tls.VersionTLS13, 0, curves)
@@ -223,6 +235,9 @@ func TestTLSListener0107_HybridOfferedGroupsAreExact(t *testing.T) {
 // that does not offer X25519MLKEM768 fails the handshake, and one that offers
 // it negotiates it.
 func TestTLSListener0107_HybridOnlyRefusesX25519(t *testing.T) {
+	// Go reads GODEBUG at run time: tlsmlkem=0 from the caller would remove
+	// the hybrid group, so the test sets the default.
+	t.Setenv("GODEBUG", "")
 	addr, pool := tls0107Listener(t, "hybrid_only")
 	for _, curves := range [][]tls.CurveID{{tls.X25519}, {tls.CurveP256}, {tls.X25519, tls.CurveP256}} {
 		state, err := tls0107Dial(addr, pool, tls.VersionTLS13, 0, curves)
@@ -242,6 +257,9 @@ func TestTLSListener0107_HybridOnlyRefusesX25519(t *testing.T) {
 // TestTLSListener0107_ServerRunUsesTheSamePolicy: Server.Run, the other path
 // that serves TLS, applies the same version and key exchange rules.
 func TestTLSListener0107_ServerRunUsesTheSamePolicy(t *testing.T) {
+	// Go reads GODEBUG at run time: tlsmlkem=0 from the caller would remove
+	// the hybrid group, so the test sets the default.
+	t.Setenv("GODEBUG", "")
 	certFile, keyFile, pool := tls0107Pair(t)
 	addr := tls0107RunServer(t, config.Config{
 		MCPPath:              "/mcp",
@@ -330,6 +348,9 @@ func tls0107TryRunServer(t *testing.T, cfg config.Config) (string, bool) {
 // with a key exchange mode that is not hybrid or hybrid_only, rather than fall
 // back to a default.
 func TestTLSListener0107_UnknownModeFailsServe(t *testing.T) {
+	// Go reads GODEBUG at run time: tlsmlkem=0 from the caller would remove
+	// the hybrid group, so the test sets the default.
+	t.Setenv("GODEBUG", "")
 	certFile, keyFile, _ := tls0107Pair(t)
 	srv := mcp.NewServer(config.Config{MCPPath: "/mcp", AuthMode: "none", ServerTLSKeyExchange: "mlkem_only"}, nil)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

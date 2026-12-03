@@ -137,6 +137,9 @@ func TestUpTLS0107_InvalidKeyExchangeIsTLSConfigInvalid(t *testing.T) {
 // serves: TLS 1.2 and an X25519-only client fail, and a TLS 1.3 client that
 // offers X25519MLKEM768 negotiates it.
 func TestUpTLS0107_ListenerEnforcesKeyExchange(t *testing.T) {
+	// Go reads GODEBUG at run time: tlsmlkem=0 from the caller would remove
+	// the hybrid group, so the test sets the default.
+	t.Setenv("GODEBUG", "")
 	tmp := testutil.TempDir(t)
 	t.Setenv("MISTRAL_API_KEY", "test-key")
 	t.Setenv("DIR2MCP_AUTH_TOKEN", "")
@@ -269,6 +272,42 @@ func TestUpTLS0107_WarnsWhenGODEBUGRemovesHybrid(t *testing.T) {
 			if !strings.Contains(got, "warning: GODEBUG tlsmlkem=0 removes the post-quantum key exchange X25519MLKEM768") ||
 				!strings.Contains(got, tc.wantWarn) {
 				t.Fatalf("stderr lacks the GODEBUG warning with %q:\n%s", tc.wantWarn, got)
+			}
+		})
+	}
+}
+
+// TestConfigTLS0107_InvalidKeyExchangeIsTLSConfigInvalid: `config init` and
+// `config print` also report an unknown server.tls.key_exchange in the config
+// file with exit code 2 and the JSON code TLS_CONFIG_INVALID.
+func TestConfigTLS0107_InvalidKeyExchangeIsTLSConfigInvalid(t *testing.T) {
+	for _, sub := range []string{"init", "print"} {
+		t.Run(sub, func(t *testing.T) {
+			tmp := testutil.TempDir(t)
+			writeConfig0107(t, tmp, "server:\n  tls:\n    key_exchange: mlkem768\n")
+			var stdout, stderr bytes.Buffer
+			app := cli.NewAppWithIO(&stdout, &stderr)
+			var code int
+			withWorkingDir(t, tmp, func() {
+				code = app.RunWithContext(context.Background(), []string{"--json", "config", sub})
+			})
+			if code != 2 {
+				t.Fatalf("exit code = %d, want 2; stderr=%s", code, stderr.String())
+			}
+			payloadJSON := jsonErrorPayloadFromStderr(stderr.String())
+			if payloadJSON == nil {
+				t.Fatalf("no JSON error payload on stderr: %s", stderr.String())
+			}
+			var payload struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(payloadJSON, &payload); err != nil {
+				t.Fatalf("decode payload: %v (%s)", err, payloadJSON)
+			}
+			if payload.Error.Code != "TLS_CONFIG_INVALID" {
+				t.Fatalf("code = %q, want TLS_CONFIG_INVALID; stderr=%s", payload.Error.Code, stderr.String())
 			}
 		})
 	}
