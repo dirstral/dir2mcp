@@ -309,10 +309,13 @@ func (r *onscreenRun) recordFailure(ctx context.Context, state store.VideoShotSt
 }
 
 // onscreenMeta is the meta_json of an onscreen_text representation (SPEC
-// §5.2). ShotsSHA256 and SecretPolicy are not in the spec list: they let the
-// daemon find, when it plans the step, a re-detection that keeps the sample
-// times but moves a shot boundary, and a change of the effective secret
-// pattern set (§8.12.6), without reading the stored response.
+// §5.2). ShotsSHA256, SecretPolicy and ResponseCreatedUnix are not in the
+// spec list: they let the daemon find, when it plans the step, a
+// re-detection that keeps the sample times but moves a shot boundary, a
+// change of the effective secret pattern set (§8.12.6), and a stored
+// response that no build has used yet, without reading the stored response.
+// The last one matters when a request stores a new response and the build
+// that follows fails: the next scan sees the newer response and builds again.
 type onscreenMeta struct {
 	Source          string  `json:"source"`
 	Provider        string  `json:"provider"`
@@ -328,6 +331,9 @@ type onscreenMeta struct {
 	Chunks          int     `json:"chunks"`
 	ShotsSHA256     string  `json:"shots_sha256"`
 	SecretPolicy    string  `json:"secret_policy"`
+	// ResponseCreatedUnix is the created_unix of the stored response the
+	// build read (§5.9). Each successful request replaces it.
+	ResponseCreatedUnix int64 `json:"response_created_unix"`
 }
 
 // meta returns the meta_json a build of job with engine records, with no
@@ -340,6 +346,7 @@ func (r *onscreenRun) meta(job onscreenJob, engine onscreen.Engine) onscreenMeta
 		MinScore: r.minScore, PersistentShare: r.share,
 		ContentHash: job.state.ContentHash, Shots: len(job.list), Frames: len(job.times),
 		ShotsSHA256: shotRangesSHA256(job.list), SecretPolicy: r.policy,
+		ResponseCreatedUnix: job.row.CreatedUnix,
 	}
 }
 

@@ -186,3 +186,42 @@ func TestMediaOnscreenText0106_SnapshotRoundTrips(t *testing.T) {
 		t.Fatalf("round trip = %+v", got)
 	}
 }
+
+// TestMediaOnscreenText0106_SnapshotDropsSecretsOfAnInvalidBaseURL covers a
+// base_url that validation accepts only because the engine is off: a relative
+// URL with a token, and a value that does not parse. The snapshot never holds
+// the token. The shots base_url uses the same rule.
+func TestMediaOnscreenText0106_SnapshotDropsSecretsOfAnInvalidBaseURL(t *testing.T) {
+	for _, tc := range []struct{ name, raw, want string }{
+		{"relative with a query", "/ocr?token=example-secret#frag", "/ocr"},
+		{"does not parse", "http://[::1%zz/ocr?token=example-secret", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := onscreenLoad(t, "version: 1\n")
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			cfg.OnscreenTextEngine = "off"
+			cfg.OnscreenTextBaseURL = tc.raw
+			cfg.ShotsBaseURL = tc.raw
+			path := filepath.Join(t.TempDir(), ".dir2mcp.yaml")
+			if err := config.SaveFile(path, cfg); err != nil {
+				t.Fatalf("SaveFile: %v", err)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), "example-secret") {
+				t.Fatalf("the snapshot holds the token:\n%s", raw)
+			}
+			got, err := config.LoadFile(path)
+			if err != nil {
+				t.Fatalf("LoadFile: %v", err)
+			}
+			if got.OnscreenTextBaseURL != tc.want || got.ShotsBaseURL != tc.want {
+				t.Fatalf("persisted base_url = %q (shots %q), want %q", got.OnscreenTextBaseURL, got.ShotsBaseURL, tc.want)
+			}
+		})
+	}
+}

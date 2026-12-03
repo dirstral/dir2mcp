@@ -766,3 +766,38 @@ func TestOnscreenText0106_NewShotsWithTheSameTimesRebuild(t *testing.T) {
 		t.Fatalf("meta = %v, want 3 shots and 4 chunks", meta)
 	}
 }
+
+// TestOnscreenText0106_NewStoredResponseRebuilds covers a request that stores
+// a new response and a build that does not follow (the representation write
+// failed, or the daemon stopped). The hashes of the new response are current
+// and it has no failure mark, so the next scan makes no request; it still
+// builds from the newer response, because the representation records the
+// created_unix of the response that it read.
+func TestOnscreenText0106_NewStoredResponseRebuilds(t *testing.T) {
+	t.Parallel()
+	r := newOnscreenRig(t)
+	r.run(t, r.service(t, nil))
+	if r.ocr.count() != 1 {
+		t.Fatalf("/ocr requests = %d, want 1", r.ocr.count())
+	}
+
+	row := r.row(t)
+	row.DocID = documentByPath(t, r.st, "news.mp4").DocID
+	row.CreatedUnix += 10
+	body := `{"engine":` + row.EngineJSON + `,"frames":[{"t_ms":1000,"lines":[` +
+		`{"text":"UPDATED HEADLINE","box":[0.1,0.7,0.6,0.8],"score":0.9}]}]}`
+	if err := r.st.PutOnscreenText(context.Background(), row, []byte(body)); err != nil {
+		t.Fatalf("PutOnscreenText: %v", err)
+	}
+
+	r.run(t, r.service(t, nil))
+	if r.ocr.count() != 1 {
+		t.Fatalf("/ocr requests = %d, want still 1: the stored response is current", r.ocr.count())
+	}
+	if hits := r.hits(t, "UPDATED"); len(hits) != 1 || hits[0].Span.StartMS != 0 || hits[0].Span.EndMS != 4000 {
+		t.Fatalf("hits for the new stored text = %+v, want one chunk for the first shot [0, 4000)", hits)
+	}
+	if hits := r.hits(t, "Jane"); len(hits) != 0 {
+		t.Fatalf("the text of the old response is still searchable: %+v", hits)
+	}
+}

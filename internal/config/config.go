@@ -6656,10 +6656,19 @@ func (c *Config) validateOnscreenTextNumbers() error {
 // or snapshot must not store it in plain text. A value that does not parse is
 // written as is; validation rejects it at startup anyway.
 func persistableShotsBaseURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
-		return raw
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
 	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		// A value that does not parse can still hold a token or user
+		// information. Validation rejects it for a step that is on, and a
+		// step that is off does not need it, so it is not persisted.
+		return ""
+	}
+	// A URL with no host (a relative value, which passes validation while
+	// the step is off) loses its query, fragment and user information too.
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
 	return u.String()
 }
