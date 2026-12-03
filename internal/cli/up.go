@@ -35,6 +35,7 @@ import (
 	"github.com/dirstral/dir2mcp/internal/setupwizard"
 	"github.com/dirstral/dir2mcp/internal/statefs"
 	"github.com/dirstral/dir2mcp/internal/store"
+	"github.com/dirstral/dir2mcp/internal/tlspolicy"
 )
 
 func (a *App) runUp(ctx context.Context, opts upOptions) int {
@@ -298,6 +299,27 @@ func (a *App) applyTLSConfig(cfg *config.Config, opts upOptions) (tlsCertFile, t
 	return tlsCertFile, tlsKeyFile, exitSuccess
 }
 
+// warnHybridKeyExchangeDisabled warns at startup when GODEBUG removes the
+// hybrid post-quantum group X25519MLKEM768 from Go's TLS library (bs-009
+// "TLS": the implementation SHOULD warn). crypto/tls then cannot offer the
+// group, even where the listener config lists it: outbound HTTPS and the
+// hybrid listener use a classical group, and a hybrid_only listener fails every
+// handshake. The warning names no secret.
+func (a *App) warnHybridKeyExchangeDisabled(cfg config.Config, tlsEnabled, quiet bool) {
+	if quiet || !tlspolicy.HybridDisabledByGODEBUG(os.Getenv("GODEBUG")) {
+		return
+	}
+	effect := "outbound HTTPS uses a classical key exchange"
+	if tlsEnabled {
+		if mode, err := tlspolicy.NormalizeKeyExchange(cfg.ServerTLSKeyExchange); err == nil && mode == tlspolicy.KeyExchangeHybridOnly {
+			effect += ", and the TLS listener (server.tls.key_exchange: hybrid_only) refuses every handshake"
+		} else {
+			effect += ", and the TLS listener accepts the classical X25519 and P-256 only"
+		}
+	}
+	writef(a.stderr, "warning: GODEBUG tlsmlkem=0 removes the post-quantum key exchange X25519MLKEM768: %s\n", effect)
+}
+
 // applyUpFlagOverrides applies all CLI flag overrides to cfg and resolves the
 // x402 token source. It returns the token source label and an exit code.
 func (a *App) applyUpFlagOverrides(cfg *config.Config, opts upOptions) (x402TokenSource string, code int) {
@@ -444,6 +466,13 @@ func (a *App) validateUpConfig(cfg *config.Config, opts upOptions) int {
 	// on-disk config, but applyUpFlagOverrides may have set values Load never
 	// saw, so without this a flag could smuggle an invalid value past validation.
 	if err := cfg.Validate(); err != nil {
+		// A TLS setting keeps its canonical code (bs-009 "TLS"); its message
+		// already starts with TLS_CONFIG_INVALID.
+		var tlsErr *config.TLSConfigError
+		if errors.As(err, &tlsErr) {
+			writeCLIErrorWithCode(a.stderr, opts.jsonOutput, exitConfigInvalid, tlsErr.Code(), err.Error())
+			return exitConfigInvalid
+		}
 		writeCLIError(a.stderr, opts.jsonOutput, exitConfigInvalid, fmt.Sprintf("CONFIG_INVALID: %v", err))
 		return exitConfigInvalid
 	}
@@ -1981,7 +2010,7 @@ func (a *App) printHumanConnectionIfVerbose(cfg config.Config, connection connec
 func (a *App) prepareUpConfig(opts upOptions) (config.Config, authMaterial, string, string, bool, int) {
 	cfg, err := loadConfigWithGlobalOptions(opts.globalOptions)
 	if err != nil {
-		writeCLIError(a.stderr, opts.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config: %v", err))
+		writeConfigLoadError(a.stderr, opts.jsonOutput, err)
 		return config.Config{}, authMaterial{}, "", "", false, exitConfigInvalid
 	}
 	a.emitConfigWarnings(cfg, opts.quiet)
@@ -1989,6 +2018,7 @@ func (a *App) prepareUpConfig(opts upOptions) (config.Config, authMaterial, stri
 	if code != exitSuccess {
 		return config.Config{}, authMaterial{}, "", "", false, code
 	}
+	a.warnHybridKeyExchangeDisabled(cfg, tlsCertFile != "", opts.quiet)
 	x402TokenSource, code := a.applyUpFlagOverrides(&cfg, opts)
 	if code != exitSuccess {
 		return config.Config{}, authMaterial{}, "", "", false, code

@@ -390,7 +390,7 @@ func (a *App) parseServiceFlags(usage string, global globalOptions, args []strin
 func (a *App) serviceContextAndManager(global globalOptions, name string) (serviceContext, config.Config, serviceManager, int) {
 	sc, cfg, err := a.resolveServiceContext(global, name)
 	if err != nil {
-		writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, err.Error())
+		writeCLIErrorWithCode(a.stderr, global.jsonOutput, exitConfigInvalid, configErrorCode(err), err.Error())
 		return serviceContext{}, config.Config{}, nil, exitConfigInvalid
 	}
 	mgr, err := newServiceManager()

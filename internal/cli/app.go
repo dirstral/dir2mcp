@@ -1272,6 +1272,23 @@ func writeStoreInitError(stderr io.Writer, jsonOutput bool, exitCode int, err er
 	writeCLIError(stderr, jsonOutput, exitCode, message)
 }
 
+// configErrorCode returns the canonical §14 code of a config load or
+// validation error: TLS_CONFIG_INVALID for a *config.TLSConfigError (bs-009
+// "TLS": an unknown server.tls.key_exchange), CONFIG_INVALID otherwise.
+func configErrorCode(err error) string {
+	var tlsErr *config.TLSConfigError
+	if errors.As(err, &tlsErr) {
+		return tlsErr.Code()
+	}
+	return exitCodeLabel(exitConfigInvalid)
+}
+
+// writeConfigLoadError reports a config load failure with exit code
+// exitConfigInvalid and the canonical code of the error (configErrorCode).
+func writeConfigLoadError(stderr io.Writer, jsonOutput bool, err error) {
+	writeCLIErrorWithCode(stderr, jsonOutput, exitConfigInvalid, configErrorCode(err), fmt.Sprintf("load config: %v", err))
+}
+
 func writeCLIErrorWithCode(stderr io.Writer, jsonOutput bool, exitCode int, code, message string, hints ...string) {
 	if jsonOutput {
 		filteredHints := make([]string, 0, len(hints))

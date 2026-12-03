@@ -39,7 +39,7 @@ import (
 func (a *App) runUpAsDaemonParent(ctx context.Context, opts upOptions) int {
 	cfg, err := loadConfigForDaemonParent(opts.globalOptions)
 	if err != nil {
-		writeCLIError(a.stderr, opts.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config: %v", err))
+		writeConfigLoadError(a.stderr, opts.jsonOutput, err)
 		return exitConfigInvalid
 	}
 	// Re-run the fast, config-only preconditions the child would run, so

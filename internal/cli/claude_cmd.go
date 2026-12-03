@@ -47,7 +47,7 @@ func (a *App) runClaudePrintConfig(global globalOptions, args []string) int {
 
 	cfg, err := loadConfigWithGlobalOptions(global)
 	if err != nil {
-		writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config: %v", err))
+		writeConfigLoadError(a.stderr, global.jsonOutput, err)
 		return exitConfigInvalid
 	}
 	effectiveServerName := resolveClaudeServerName(&cfg, *serverName)
@@ -102,7 +102,7 @@ func (a *App) runClaudeInstall(global globalOptions, args []string) int {
 
 	cfg, err := loadConfigWithGlobalOptions(global)
 	if err != nil {
-		writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config: %v", err))
+		writeConfigLoadError(a.stderr, global.jsonOutput, err)
 		return exitConfigInvalid
 	}
 	effectiveServerName := resolveClaudeServerName(&cfg, *serverName)
@@ -185,7 +185,7 @@ func (a *App) runClaudeUninstall(global globalOptions, args []string) int {
 	}
 	cfg, err := loadConfigWithGlobalOptions(global)
 	if err != nil {
-		writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config: %v", err))
+		writeConfigLoadError(a.stderr, global.jsonOutput, err)
 		return exitConfigInvalid
 	}
 	effectiveServerName := resolveClaudeServerName(&cfg, *serverName)
@@ -274,7 +274,7 @@ func (a *App) runClaudeDoctor(ctx context.Context, global globalOptions, args []
 
 	cfg, err := loadConfigWithGlobalOptions(global)
 	if err != nil {
-		writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config: %v", err))
+		writeConfigLoadError(a.stderr, global.jsonOutput, err)
 		return exitConfigInvalid
 	}
 	effectiveStateDir := cfg.StateDir

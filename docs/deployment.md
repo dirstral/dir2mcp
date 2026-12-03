@@ -139,3 +139,14 @@ dir2mcp up --listen 0.0.0.0:8087
 
 - `allowed_origins` lists the browser `Origin` values this server accepts (CORS and CSRF). It never reads the `Host` header.
 - `trusted_proxies` lists the CIDRs whose `X-Forwarded-For` the rate limiter may believe. It never reads the `Host` header.
+
+## TLS at a proxy or tunnel
+
+When a reverse proxy or a tunnel terminates TLS in front of dir2mcp, the proxy settings decide the protection of the public hop. The [TLS settings](configuration.md#tls-servertls) of dir2mcp apply only when dir2mcp terminates TLS itself (`--tls-cert` and `--tls-key`).
+
+Configure the proxy to match them:
+
+- Accept TLS 1.3 only.
+- Offer the hybrid post-quantum key exchange `X25519MLKEM768`, with `X25519` as the fallback. nginx and HAProxy built on OpenSSL 3.5 or later support it, and so does Caddy built with Go 1.24 or later. Check the documentation of your proxy or tunnel.
+
+An attacker can record a TLS 1.2 or classical key exchange session now and decrypt it later with a quantum computer.

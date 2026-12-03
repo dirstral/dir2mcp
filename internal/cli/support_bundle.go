@@ -70,7 +70,7 @@ func (a *App) runSupportBundle(ctx context.Context, global globalOptions, args [
 
 	cfg, err := loadConfigWithGlobalOptions(global)
 	if err != nil {
-		writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config: %v", err))
+		writeConfigLoadError(a.stderr, global.jsonOutput, err)
 		return exitConfigInvalid
 	}
 	if strings.TrimSpace(cfg.StateDir) == "" {
