@@ -347,3 +347,25 @@ func TestOnscreen0106_ClientFailures(t *testing.T) {
 		})
 	}
 }
+
+// TestOnscreen0106_PersistentTextAlternatingPositions covers a text that the
+// backend places at three fixed positions in turn over a long video. Each
+// position supports one third of the frames, so at share 0.5 the text is not
+// persistent. Candidates with the same box are tried once, so this video of
+// 30000 frames (about 17 hours at one frame every 2 s) needs three passes,
+// not one pass for each of its lines.
+func TestOnscreen0106_PersistentTextAlternatingPositions(t *testing.T) {
+	boxes := []onscreen.Box{logoBox, lowerBox, topBox}
+	const n = 30000
+	frames := make([]onscreen.Frame, n)
+	for i := range frames {
+		frames[i] = frame(1000+2000*i, onscreen.Line{Text: "BREAKING", Box: boxes[i%3]})
+	}
+	if got := onscreen.PersistentTexts(frames, n, 0.5); got["BREAKING"] {
+		t.Fatal("a text at three alternating places has a count of n/3 and must not be persistent at share 0.5")
+	}
+	// At share 0.3 one position (n/3 frames) reaches 0.3 * n.
+	if got := onscreen.PersistentTexts(frames, n, 0.3); !got["BREAKING"] {
+		t.Fatal("one of three alternating places supports n/3 frames, which reaches share 0.3")
+	}
+}

@@ -81,13 +81,26 @@ func countReaches(lines []placedLine, need float64) bool {
 	if float64(frames) < need {
 		return false
 	}
+	// Candidates with the same box have the same support, so each distinct
+	// box is tried once. A text that a backend places at a few fixed
+	// positions (a ticker that alternates, for example) then costs one pass
+	// for each position, not one pass for each of its lines.
+	tried := make(map[Box]bool)
 	for _, c := range lines {
-		if float64(support(c.box, lines)) >= need {
+		if tried[c.box] {
+			continue
+		}
+		tried[c.box] = true
+		if float64(supportOf(c.box, lines)) >= need {
 			return true
 		}
 	}
 	return false
 }
+
+// supportOf is support, as a variable so that a package test can count the
+// calls.
+var supportOf = support
 
 // support is the number of frames that hold at least one of lines whose box
 // has an IoU with b greater than PersistentIoU. lines are in frame order.
