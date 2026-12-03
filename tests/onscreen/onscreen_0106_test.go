@@ -456,6 +456,12 @@ func TestOnscreen0106_HugeExponentsAreRefusedFast(t *testing.T) {
 	if !reflect.DeepEqual(got, []int{0, 3, 1000, 2000}) {
 		t.Fatalf("kept times = %v, want [0 3 1000 2000]", got)
 	}
+	// The zero frame must be the 0e-1000000 frame with its line. If the empty
+	// 1e-1000000 frames read as zero, the first of them would claim t_ms 0 and
+	// the real zero frame would be dropped as a duplicate.
+	if len(frames[0].Lines) != 1 || frames[0].Lines[0].Text != "Jane Roe" {
+		t.Fatalf("zero frame lines = %+v, want one line \"Jane Roe\"", frames[0].Lines)
+	}
 }
 
 // TestOnscreen0106_TimeMustBeAnExactInteger covers t_ms values: an integer in
