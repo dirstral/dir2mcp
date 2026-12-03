@@ -83,7 +83,7 @@ func (a *App) parseClientFlags(global globalOptions, fs *flag.FlagSet, label str
 func (a *App) resolveClientConnection(global globalOptions, nameOverride, stateDirOverride string) (name string, connection connectionPayload, token, tokenPath string, code int) {
 	cfg, err := loadConfigWithGlobalOptions(global)
 	if err != nil {
-		writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config: %v", err))
+		writeConfigLoadError(a.stderr, global.jsonOutput, err)
 		return "", connection, "", "", exitConfigInvalid
 	}
 	name = resolveClaudeServerName(&cfg, nameOverride)
@@ -130,7 +130,7 @@ func (a *App) resolveClaudeCodeTarget(global globalOptions, label string, args [
 	if !needConnection {
 		cfg, err := loadConfigWithGlobalOptions(global)
 		if err != nil {
-			writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config: %v", err))
+			writeConfigLoadError(a.stderr, global.jsonOutput, err)
 			return claudeCodeTarget{}, exitConfigInvalid
 		}
 		t.name = resolveClaudeServerName(&cfg, *serverName)

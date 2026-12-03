@@ -27,6 +27,7 @@ import (
 	"github.com/dirstral/dir2mcp/internal/secrets"
 	"github.com/dirstral/dir2mcp/internal/statefs"
 	"github.com/dirstral/dir2mcp/internal/subtitle"
+	"github.com/dirstral/dir2mcp/internal/tlspolicy"
 	"github.com/dirstral/dir2mcp/internal/usage"
 )
 
@@ -1526,6 +1527,9 @@ type Config struct {
 
 	ServerTLSCertFile string
 	ServerTLSKeyFile  string
+	// ServerTLSKeyExchange is server.tls.key_exchange (bs-009 "TLS"): hybrid
+	// (the default) or hybrid_only. The listener always accepts TLS 1.3 only.
+	ServerTLSKeyExchange string
 
 	// SessionInactivityTimeout defines how long a session may be idle before it
 	// is considered expired.  Zero means the default hardcoded value (24h).
@@ -1843,6 +1847,7 @@ type fileConfig struct {
 	ElevenLabsAPIKey                    *string
 	ServerTLSCertFile                   *string
 	ServerTLSKeyFile                    *string
+	ServerTLSKeyExchange                *string
 	MediaBatchTwoPhase                  *bool
 	MediaBatchProgress                  *bool
 	MediaBatchManifest                  *string
@@ -2069,6 +2074,8 @@ type persistedConfig struct {
 	MediaDiarizeEnabled *bool  `yaml:"media_diarize_enabled,omitempty"`
 	ServerTLSCertFile   string `yaml:"server_tls_cert_file"`
 	ServerTLSKeyFile    string `yaml:"server_tls_key_file"`
+	// ServerTLSKeyExchange is server.tls.key_exchange (bs-009 "TLS").
+	ServerTLSKeyExchange string `yaml:"server_tls_key_exchange"`
 
 	// The following fields configure optional x402 payment gating.  The
 	// facilitator token itself is treated like any other sensitive API key:
@@ -2406,6 +2413,7 @@ func Default() Config {
 		MediaSubtitlesExpectScript:    "",
 		ServerTLSCertFile:             "",
 		ServerTLSKeyFile:              "",
+		ServerTLSKeyExchange:          tlspolicy.DefaultKeyExchange,
 		X402: X402Config{
 			Mode:             "off",
 			FacilitatorURL:   "",
@@ -2629,6 +2637,7 @@ func buildPersistedConfig(cfg *Config) persistedConfig {
 		MediaSTTTracks:                      append([]string(nil), cfg.MediaSTTTracks...),
 		ServerTLSCertFile:                   cfg.ServerTLSCertFile,
 		ServerTLSKeyFile:                    cfg.ServerTLSKeyFile,
+		ServerTLSKeyExchange:                cfg.ServerTLSKeyExchange,
 		X402Mode:                            cfg.X402.Mode,
 		X402FacilitatorURL:                  cfg.X402.FacilitatorURL,
 		MediaBatchTwoPhase:                  cfg.MediaBatchTwoPhase,
@@ -3250,6 +3259,9 @@ func applyServerNetworkFileParsed(cfg *Config, fc fileConfig) {
 	}
 	if fc.ServerTLSKeyFile != nil {
 		cfg.ServerTLSKeyFile = *fc.ServerTLSKeyFile
+	}
+	if fc.ServerTLSKeyExchange != nil {
+		cfg.ServerTLSKeyExchange = *fc.ServerTLSKeyExchange
 	}
 }
 
@@ -4489,6 +4501,8 @@ var configKeyAliases = map[string]string{
 	"tls_key_file":                             "server.tls.key_file",
 	"key_file":                                 "server.tls.key_file",
 	"server.tls.key":                           "server.tls.key_file",
+	"server_tls_key_exchange":                  "server.tls.key_exchange",
+	"tls_key_exchange":                         "server.tls.key_exchange",
 	"x402.mode":                                "x402_mode",
 	"x402.facilitator_url":                     "x402_facilitator_url",
 	"x402.resource_base_url":                   "x402_resource_base_url",
@@ -4986,6 +5000,8 @@ func setServerStringFileScalar(cfg *fileConfig, key, value string) {
 		cfg.ServerTLSCertFile = strPtr(value)
 	case "server.tls.key_file":
 		cfg.ServerTLSKeyFile = strPtr(value)
+	case "server.tls.key_exchange":
+		cfg.ServerTLSKeyExchange = strPtr(value)
 	}
 }
 
@@ -5585,6 +5601,7 @@ func marshalConfigYAML(cfg persistedConfig) ([]byte, error) {
 	writeScalar("media_batch_manifest", cfg.MediaBatchManifest)
 	writeScalar("server_tls_cert_file", cfg.ServerTLSCertFile)
 	writeScalar("server_tls_key_file", cfg.ServerTLSKeyFile)
+	writeScalar("server_tls_key_exchange", cfg.ServerTLSKeyExchange)
 	writeScalar("x402_mode", cfg.X402Mode)
 	writeScalar("x402_facilitator_url", cfg.X402FacilitatorURL)
 	// token is never written to disk
@@ -6365,6 +6382,7 @@ func (c *Config) Validate() error {
 		c.validateTEITransport,
 		c.validateMCPPath,
 		c.validateRAGSystemPrompt,
+		c.validateServerTLS,
 	} {
 		if err := validate(); err != nil {
 			return err
@@ -6375,6 +6393,34 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("session_max_lifetime (%v) must be >= session_inactivity_timeout (%v)",
 			c.SessionMaxLifetime, c.SessionInactivityTimeout)
 	}
+	return nil
+}
+
+// TLSConfigError is a configuration error whose canonical code is
+// TLS_CONFIG_INVALID (SPEC §14.1) rather than CONFIG_INVALID. The CLI reads
+// the code with errors.As.
+type TLSConfigError struct {
+	Err error
+}
+
+func (e *TLSConfigError) Error() string { return "TLS_CONFIG_INVALID: " + e.Err.Error() }
+
+// Unwrap returns the cause.
+func (e *TLSConfigError) Unwrap() error { return e.Err }
+
+// Code returns the canonical error code, TLS_CONFIG_INVALID.
+func (e *TLSConfigError) Code() string { return "TLS_CONFIG_INVALID" }
+
+// validateServerTLS checks server.tls.key_exchange (bs-009 "TLS"): hybrid or
+// hybrid_only, in any case. An empty value is the default, hybrid. Any other
+// value is TLS_CONFIG_INVALID, also when no certificate is configured. The
+// value is stored in its canonical spelling.
+func (c *Config) validateServerTLS() error {
+	mode, err := tlspolicy.NormalizeKeyExchange(c.ServerTLSKeyExchange)
+	if err != nil {
+		return &TLSConfigError{Err: err}
+	}
+	c.ServerTLSKeyExchange = mode
 	return nil
 }
 

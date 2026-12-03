@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -526,15 +525,11 @@ func (s *Server) Run(ctx context.Context) error {
 		return errors.New("tls requires both server_tls_cert_file and server_tls_key_file")
 	}
 
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-	if err != nil {
-		_ = ln.Close()
-		return fmt.Errorf("load tls certificate/key: %w", err)
-	}
-	tlsCfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-	}
-	return s.RunOnListener(ctx, tls.NewListener(ln, tlsCfg))
+	// The SDK transport builds the TLS config with tlspolicy, the same as the
+	// `up` listener, so both paths serve TLS 1.3 with the configured key
+	// exchange (bs-009 "TLS": every TLS listener uses the same settings).
+	transport := NewSDKTransport(s, ln, certFile, keyFile)
+	return transport.Serve(ctx, s.Handler())
 }
 
 func (s *Server) RunOnListener(ctx context.Context, ln net.Listener) error {

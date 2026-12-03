@@ -150,7 +150,7 @@ func (a *App) runCursorUninstall(global globalOptions, args []string) int {
 	}
 	cfg, err := loadConfigWithGlobalOptions(global)
 	if err != nil {
-		writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config: %v", err))
+		writeConfigLoadError(a.stderr, global.jsonOutput, err)
 		return exitConfigInvalid
 	}
 	name := resolveClaudeServerName(&cfg, *serverName)

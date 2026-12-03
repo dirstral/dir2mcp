@@ -16,6 +16,7 @@ import (
 
 	"github.com/dirstral/dir2mcp/internal/buildinfo"
 	"github.com/dirstral/dir2mcp/internal/protocol"
+	"github.com/dirstral/dir2mcp/internal/tlspolicy"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -87,6 +88,21 @@ func newMCPHTTPServer(handler http.Handler) *http.Server {
 	}
 }
 
+// serveTLS serves the listener with the TLS config of tlspolicy: TLS 1.3 only
+// and the key exchange of server.tls.key_exchange (bs-009 "TLS"). ServeTLS
+// with empty file names uses server.TLSConfig and still adds the HTTP/2 ALPN
+// protocols to it. When the config cannot be built, it closes the listener,
+// as Serve does when it returns.
+func (t *SDKTransport) serveTLS(server *http.Server) error {
+	tlsCfg, err := tlspolicy.LoadServerConfig(t.certFile, t.keyFile, t.server.cfg.ServerTLSKeyExchange)
+	if err != nil {
+		_ = t.listener.Close()
+		return err
+	}
+	server.TLSConfig = tlsCfg
+	return server.ServeTLS(t.listener, "", "")
+}
+
 // Serve implements Transport.
 func (t *SDKTransport) Serve(ctx context.Context, handler Handler) error {
 	if err := t.validateServeInputs(handler); err != nil {
@@ -147,7 +163,7 @@ func (t *SDKTransport) Serve(ctx context.Context, handler Handler) error {
 	go func() {
 		var err error
 		if t.certFile != "" && t.keyFile != "" {
-			err = server.ServeTLS(t.listener, t.certFile, t.keyFile)
+			err = t.serveTLS(server)
 		} else {
 			err = server.Serve(t.listener)
 		}

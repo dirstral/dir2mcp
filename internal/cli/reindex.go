@@ -398,7 +398,7 @@ func localIndexRollbackSupported(backend string) bool {
 func (a *App) loadReindexConfig(global globalOptions) (config.Config, int) {
 	cfg, err := loadConfigWithGlobalOptions(global)
 	if err != nil {
-		writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, fmt.Sprintf("load config: %v", err))
+		writeConfigLoadError(a.stderr, global.jsonOutput, err)
 		return cfg, exitConfigInvalid
 	}
 	baseDir := strings.TrimSpace(cfg.StateDir)
