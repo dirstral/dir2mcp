@@ -123,6 +123,9 @@ the reason. `dir2mcp down` stops the server; `up` resumes incrementally.
   client can play exactly that moment. Optional shot captions from a vision
   model make what a video shows searchable too (off by default; see
   [configuration](docs/configuration.md#shot-captions-mediacaptions)).
+  Optional on-screen text from an OCR backend makes names, tickers and scores
+  on the screen searchable (off by default; see
+  [configuration](docs/configuration.md#shot-on-screen-text-mediaonscreen_text)).
 
 ## Connect a client
 

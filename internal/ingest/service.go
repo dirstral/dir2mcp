@@ -2358,6 +2358,10 @@ func (s *Service) finishScan(ctx context.Context, existing, seen map[string]stru
 	// detection in the same scan, so a video whose shots were just detected
 	// is captioned in that scan.
 	s.runCaptionsPassLogged(ctx)
+	// On-screen text is its own step too (SPEC §8.12.2). It runs after shot
+	// detection and captions, so a video whose shots were just detected is
+	// read in the same scan.
+	s.runOnscreenTextPassLogged(ctx, s.isFullReindex())
 	s.commitOutputReconciliation(ctx)
 	return nil
 }
@@ -2967,6 +2971,9 @@ func (s *Service) processDocument(ctx context.Context, f DiscoveredFile, secretP
 	// A caption representation describes the media it was made from. Changed
 	// media retires it now, also while captions are off (SPEC §8.11.4).
 	s.retireCaptionsOnMediaChange(ctx, doc)
+	// The same rule holds for on-screen text, also while its engine is off
+	// (SPEC §8.12.6).
+	s.retireOnscreenTextOnMediaChange(ctx, doc)
 
 	// Apply the #426 initial-status accounting. indexedPending tracks the ok case
 	// so it is credited only at each point below where no further rep work can

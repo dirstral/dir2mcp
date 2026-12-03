@@ -61,6 +61,10 @@ const (
 	// video (SPEC §8.11.4): one chunk per non-empty caption with the shot's
 	// `time` span, derivation `generated`.
 	RepTypeCaption = "caption"
+	// RepTypeOnscreenText is the representation type for the on-screen text
+	// of a video (SPEC §8.12.6): one chunk per shot with text and one chunk
+	// for the persistent text, each with an observed `time` span.
+	RepTypeOnscreenText = "onscreen_text"
 )
 
 // TranscriptRepType returns the rep_type for a transcript in the given language.

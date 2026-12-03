@@ -120,6 +120,21 @@ const (
 	MaxCaptionsMaxImages   = 8
 )
 
+// Shot on-screen text defaults (SPEC §8.12.1). On-screen text is off by
+// default.
+const (
+	DefaultOnscreenTextEngine                = "off"
+	DefaultOnscreenTextIntervalS             = 2.0
+	DefaultOnscreenTextImageHeight           = 720
+	DefaultOnscreenTextMinScore              = 0.6
+	DefaultOnscreenTextPersistentShare       = 0.5
+	DefaultOnscreenTextTimeout               = 10 * time.Minute
+	DefaultOnscreenTextTimeoutPerMediaSecond = 1.0
+	// MinOnscreenTextIntervalS and MinOnscreenTextImageHeight bound the keys.
+	MinOnscreenTextIntervalS   = 0.5
+	MinOnscreenTextImageHeight = 64
+)
+
 // defaultRetrievalMinScore is the shipped default for `retrieval.min_score`,
 // the RELATIVE pruning floor of SPEC §9.4.3, which requires the floor to ship
 // enabled. The floor compares each score as a RATIO to the best score of the
@@ -926,6 +941,17 @@ type Config struct {
 	CaptionsPrompt      *string
 	CaptionsImageHeight int // the height of each keyframe image sent
 	CaptionsMaxImages   int // the largest number of images in one request
+
+	// Shot on-screen text (SPEC §8.12, `media.onscreen_text.*`). Off by
+	// default. It needs shots.
+	OnscreenTextEngine                string        // off | serve
+	OnscreenTextBaseURL               string        // serve: the backend's http(s) root
+	OnscreenTextIntervalS             float64       // longest time between two sampled frames of a shot
+	OnscreenTextImageHeight           int           // the height the backend decodes each frame at
+	OnscreenTextMinScore              float64       // a line with a lower score is dropped
+	OnscreenTextPersistentShare       float64       // the share of sampled frames that makes a text persistent
+	OnscreenTextTimeout               time.Duration // floor of the bound on one call
+	OnscreenTextTimeoutPerMediaSecond float64       // seconds of bound per second of media
 
 	// MediaSidecarsDisabled opts OUT of subtitle sidecar ingestion (spec
 	// §8.6.4). Sidecar ingestion is enabled by default (spec default
@@ -1744,6 +1770,14 @@ type fileConfig struct {
 	CaptionsPrompt                      *string
 	CaptionsImageHeight                 *int
 	CaptionsMaxImages                   *int
+	OnscreenTextEngine                  *string
+	OnscreenTextBaseURL                 *string
+	OnscreenTextIntervalS               *float64
+	OnscreenTextImageHeight             *int
+	OnscreenTextMinScore                *float64
+	OnscreenTextPersistentShare         *float64
+	OnscreenTextTimeout                 *time.Duration
+	OnscreenTextTimeoutPerMediaSecond   *float64
 	QualityGatesEnabled                 *bool
 	LanguageDetectionEnabled            *bool
 	MediaSidecarsDisabled               *bool
@@ -1957,6 +1991,14 @@ type persistedConfig struct {
 	CaptionsPrompt                      *string       `yaml:"media_captions_prompt,omitempty"`
 	CaptionsImageHeight                 int           `yaml:"media_captions_image_height"`
 	CaptionsMaxImages                   int           `yaml:"media_captions_max_images"`
+	OnscreenTextEngine                  string        `yaml:"media_onscreen_text_engine"`
+	OnscreenTextBaseURL                 string        `yaml:"media_onscreen_text_base_url"`
+	OnscreenTextIntervalS               float64       `yaml:"media_onscreen_text_interval_s"`
+	OnscreenTextImageHeight             int           `yaml:"media_onscreen_text_image_height"`
+	OnscreenTextMinScore                float64       `yaml:"media_onscreen_text_min_score"`
+	OnscreenTextPersistentShare         float64       `yaml:"media_onscreen_text_persistent_share"`
+	OnscreenTextTimeout                 time.Duration `yaml:"media_onscreen_text_timeout"`
+	OnscreenTextTimeoutPerMediaSecond   float64       `yaml:"media_onscreen_text_timeout_per_media_second"`
 	QualityGatesEnabled                 bool          `yaml:"quality_gates_enabled"`
 	LanguageDetectionEnabled            bool          `yaml:"language_detection_enabled"`
 	MediaSidecarsDisabled               bool          `yaml:"media_sidecars_disabled"`
@@ -2281,13 +2323,21 @@ func Default() Config {
 		ShotsMaxKeyframeGapS:           DefaultShotsMaxKeyframeGapS,
 		CaptionsImageHeight:            DefaultCaptionsImageHeight,
 		CaptionsMaxImages:              DefaultCaptionsMaxImages,
-		STTMistralModel:                "voxtral-mini-latest",
-		STTElevenLabsModel:             "scribe_v1",
-		STTElevenLabsLanguageCode:      "",
-		QualityGatesEnabled:            true,
-		LanguageDetectionEnabled:       true,
-		MediaClipMaxDurationMS:         DefaultMediaClipMaxDurationMS,
-		MediaClipMaxBytes:              DefaultMediaClipMaxBytes,
+		OnscreenTextEngine:             DefaultOnscreenTextEngine,
+		OnscreenTextIntervalS:          DefaultOnscreenTextIntervalS,
+		OnscreenTextImageHeight:        DefaultOnscreenTextImageHeight,
+		OnscreenTextMinScore:           DefaultOnscreenTextMinScore,
+		OnscreenTextPersistentShare:    DefaultOnscreenTextPersistentShare,
+		OnscreenTextTimeout:            DefaultOnscreenTextTimeout,
+
+		OnscreenTextTimeoutPerMediaSecond: DefaultOnscreenTextTimeoutPerMediaSecond,
+		STTMistralModel:                   "voxtral-mini-latest",
+		STTElevenLabsModel:                "scribe_v1",
+		STTElevenLabsLanguageCode:         "",
+		QualityGatesEnabled:               true,
+		LanguageDetectionEnabled:          true,
+		MediaClipMaxDurationMS:            DefaultMediaClipMaxDurationMS,
+		MediaClipMaxBytes:                 DefaultMediaClipMaxBytes,
 		// 0 = use the whisper client's built-in caps (#510, #511).
 		MediaSTTMaxPayloadMB: 0,
 		// SPEC 8.6.1 transcript chunk window. These ship ON: one chunk per
@@ -2507,6 +2557,14 @@ func buildPersistedConfig(cfg *Config) persistedConfig {
 		CaptionsPrompt:                      copyStringPtr(cfg.CaptionsPrompt),
 		CaptionsImageHeight:                 cfg.CaptionsImageHeight,
 		CaptionsMaxImages:                   cfg.CaptionsMaxImages,
+		OnscreenTextEngine:                  cfg.OnscreenTextEngine,
+		OnscreenTextBaseURL:                 persistableShotsBaseURL(cfg.OnscreenTextBaseURL),
+		OnscreenTextIntervalS:               cfg.OnscreenTextIntervalS,
+		OnscreenTextImageHeight:             cfg.OnscreenTextImageHeight,
+		OnscreenTextMinScore:                cfg.OnscreenTextMinScore,
+		OnscreenTextPersistentShare:         cfg.OnscreenTextPersistentShare,
+		OnscreenTextTimeout:                 cfg.OnscreenTextTimeout,
+		OnscreenTextTimeoutPerMediaSecond:   cfg.OnscreenTextTimeoutPerMediaSecond,
 		QualityGatesEnabled:                 cfg.QualityGatesEnabled,
 		LanguageDetectionEnabled:            cfg.LanguageDetectionEnabled,
 		MediaSidecarsDisabled:               cfg.MediaSidecarsDisabled,
@@ -3047,6 +3105,20 @@ func applyCaptionsFileParsed(cfg *Config, fc fileConfig) {
 	}
 	setIfPresent(&cfg.CaptionsImageHeight, fc.CaptionsImageHeight)
 	setIfPresent(&cfg.CaptionsMaxImages, fc.CaptionsMaxImages)
+	applyOnscreenTextFileParsed(cfg, fc)
+}
+
+// applyOnscreenTextFileParsed copies the set media.onscreen_text file fields
+// (SPEC §8.12.1) onto cfg.
+func applyOnscreenTextFileParsed(cfg *Config, fc fileConfig) {
+	setIfPresent(&cfg.OnscreenTextEngine, fc.OnscreenTextEngine)
+	setIfPresent(&cfg.OnscreenTextBaseURL, fc.OnscreenTextBaseURL)
+	setIfPresent(&cfg.OnscreenTextIntervalS, fc.OnscreenTextIntervalS)
+	setIfPresent(&cfg.OnscreenTextImageHeight, fc.OnscreenTextImageHeight)
+	setIfPresent(&cfg.OnscreenTextMinScore, fc.OnscreenTextMinScore)
+	setIfPresent(&cfg.OnscreenTextPersistentShare, fc.OnscreenTextPersistentShare)
+	setIfPresent(&cfg.OnscreenTextTimeout, fc.OnscreenTextTimeout)
+	setIfPresent(&cfg.OnscreenTextTimeoutPerMediaSecond, fc.OnscreenTextTimeoutPerMediaSecond)
 }
 
 // copyStringPtr returns a new pointer to the same string, or nil.
@@ -4474,6 +4546,15 @@ var configKeyAliases = map[string]string{
 	"media_captions_prompt":       "media.captions.prompt",
 	"media_captions_image_height": "media.captions.image_height",
 	"media_captions_max_images":   "media.captions.max_images",
+	// media.onscreen_text (SPEC §8.12.1): the snapshot writer's flat spellings.
+	"media_onscreen_text_engine":                   "media.onscreen_text.engine",
+	"media_onscreen_text_base_url":                 "media.onscreen_text.base_url",
+	"media_onscreen_text_interval_s":               "media.onscreen_text.interval_s",
+	"media_onscreen_text_image_height":             "media.onscreen_text.image_height",
+	"media_onscreen_text_min_score":                "media.onscreen_text.min_score",
+	"media_onscreen_text_persistent_share":         "media.onscreen_text.persistent_share",
+	"media_onscreen_text_timeout":                  "media.onscreen_text.timeout",
+	"media_onscreen_text_timeout_per_media_second": "media.onscreen_text.timeout_per_media_second",
 }
 
 // canonicalizeConfigKey lower-cases and trims key and maps it through
@@ -4511,7 +4592,7 @@ func isMapSectionKey(key string) bool {
 		return true
 	case "source", "source.s3":
 		return true
-	case "media", "media.variants", "media.translate", "media.clip", "media.stt", "media.diarize", "media.batch", "media.shots", "media.captions":
+	case "media", "media.variants", "media.translate", "media.clip", "media.stt", "media.diarize", "media.batch", "media.shots", "media.captions", "media.onscreen_text":
 		return true
 	case "media.subtitles", "media.subtitles.ttml", "media.subtitles.smil", "media.subtitles.emit":
 		return true
@@ -4680,6 +4761,9 @@ var intFileScalarTargets = map[string]func(*fileConfig) **int{
 	},
 	"media.captions.image_height": func(c *fileConfig) **int { return &c.CaptionsImageHeight },
 	"media.captions.max_images":   func(c *fileConfig) **int { return &c.CaptionsMaxImages },
+	"media.onscreen_text.image_height": func(c *fileConfig) **int {
+		return &c.OnscreenTextImageHeight
+	},
 }
 
 func setIntFileScalar(cfg *fileConfig, key, value string) error {
@@ -4744,7 +4828,9 @@ func setFloatFileScalar(cfg *fileConfig, key, value string) error {
 	case "recognize.timeout_per_media_second":
 		target = &cfg.RecognizeTimeoutPerMediaSecond
 	case "media.shots.threshold", "media.shots.min_shot_s",
-		"media.shots.timeout_per_media_second", "media.shots.max_keyframe_gap_s":
+		"media.shots.timeout_per_media_second", "media.shots.max_keyframe_gap_s",
+		"media.onscreen_text.interval_s", "media.onscreen_text.min_score",
+		"media.onscreen_text.persistent_share", "media.onscreen_text.timeout_per_media_second":
 		target = shotsFloatTarget(cfg, key)
 	default:
 		return nil
@@ -4760,13 +4846,19 @@ func setFloatFileScalar(cfg *fileConfig, key, value string) error {
 	return nil
 }
 
-// shotsFloatTarget selects the media.shots float field for key (SPEC §8.10.1).
+// shotsFloatTarget selects the media.shots and media.onscreen_text float
+// field for key (SPEC §8.10.1, §8.12.1).
 func shotsFloatTarget(cfg *fileConfig, key string) **float64 {
 	return map[string]**float64{
 		"media.shots.threshold":                &cfg.ShotsThreshold,
 		"media.shots.min_shot_s":               &cfg.ShotsMinShotS,
 		"media.shots.timeout_per_media_second": &cfg.ShotsTimeoutPerMediaSecond,
 		"media.shots.max_keyframe_gap_s":       &cfg.ShotsMaxKeyframeGapS,
+
+		"media.onscreen_text.interval_s":               &cfg.OnscreenTextIntervalS,
+		"media.onscreen_text.min_score":                &cfg.OnscreenTextMinScore,
+		"media.onscreen_text.persistent_share":         &cfg.OnscreenTextPersistentShare,
+		"media.onscreen_text.timeout_per_media_second": &cfg.OnscreenTextTimeoutPerMediaSecond,
 	}[key]
 }
 
@@ -4788,8 +4880,11 @@ func setDurationFileScalar(cfg *fileConfig, key, value string) error {
 		target = &cfg.RetrievalRecencyHalfLife
 	case "recognize.timeout":
 		target = &cfg.RecognizeTimeout
-	case "media.shots.timeout":
-		target = &cfg.ShotsTimeout
+	case "media.shots.timeout", "media.onscreen_text.timeout":
+		target = map[string]**time.Duration{
+			"media.shots.timeout":         &cfg.ShotsTimeout,
+			"media.onscreen_text.timeout": &cfg.OnscreenTextTimeout,
+		}[key]
 	case "media.stt.route_retry_after":
 		target = &cfg.MediaSTTRouteRetryAfter
 	default:
@@ -4829,6 +4924,10 @@ func setShotsStringFileScalar(cfg *fileConfig, key, value string) {
 		cfg.ShotsBaseURL = strPtr(value)
 	case "media.captions.prompt":
 		cfg.CaptionsPrompt = strPtr(value)
+	case "media.onscreen_text.engine":
+		cfg.OnscreenTextEngine = strPtr(value)
+	case "media.onscreen_text.base_url":
+		cfg.OnscreenTextBaseURL = strPtr(value)
 	}
 }
 
@@ -5403,6 +5502,14 @@ func marshalConfigYAML(cfg persistedConfig) ([]byte, error) {
 	}
 	writeInt("media_captions_image_height", cfg.CaptionsImageHeight)
 	writeInt("media_captions_max_images", cfg.CaptionsMaxImages)
+	writeScalar("media_onscreen_text_engine", cfg.OnscreenTextEngine)
+	writeScalar("media_onscreen_text_base_url", persistableShotsBaseURL(cfg.OnscreenTextBaseURL))
+	writeScalar("media_onscreen_text_interval_s", strconv.FormatFloat(cfg.OnscreenTextIntervalS, 'f', -1, 64))
+	writeInt("media_onscreen_text_image_height", cfg.OnscreenTextImageHeight)
+	writeScalar("media_onscreen_text_min_score", strconv.FormatFloat(cfg.OnscreenTextMinScore, 'f', -1, 64))
+	writeScalar("media_onscreen_text_persistent_share", strconv.FormatFloat(cfg.OnscreenTextPersistentShare, 'f', -1, 64))
+	writeScalar("media_onscreen_text_timeout", cfg.OnscreenTextTimeout.String())
+	writeScalar("media_onscreen_text_timeout_per_media_second", strconv.FormatFloat(cfg.OnscreenTextTimeoutPerMediaSecond, 'f', -1, 64))
 	writeScalar("stt_mistral_model", cfg.STTMistralModel)
 	writeScalar("stt_elevenlabs_model", cfg.STTElevenLabsModel)
 	writeScalar("stt_elevenlabs_language_code", cfg.STTElevenLabsLanguageCode)
@@ -6240,6 +6347,8 @@ func (c *Config) Validate() error {
 		c.validateRecognizeTimeouts,
 		c.validateShots,
 		c.validateCaptions,
+		c.validateOnscreenText,
+		c.validateOnscreenTextNumbers,
 		c.validateMediaTranslate,
 		c.validateAnnotationsNameFolds,
 		c.validateMediaSubtitles,
@@ -6494,15 +6603,74 @@ func (c *Config) validateCaptions() error {
 	return nil
 }
 
+// validateOnscreenText applies the engine rules of SPEC §8.12.1: the engine
+// is off or serve, and serve needs shots and an absolute http(s) base_url
+// with a host and no user information. No error repeats the URL.
+func (c *Config) validateOnscreenText() error {
+	engine := strings.ToLower(strings.TrimSpace(c.OnscreenTextEngine))
+	switch engine {
+	case "", "off":
+		return nil
+	case "serve":
+	default:
+		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.engine %q is not an on-screen text engine; use off or serve", c.OnscreenTextEngine)
+	}
+	if detector := strings.ToLower(strings.TrimSpace(c.ShotsDetector)); detector == "" || detector == "off" {
+		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.engine serve needs shots; set media.shots.detector to ffmpeg or serve")
+	}
+	u, err := url.Parse(strings.TrimSpace(c.OnscreenTextBaseURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.engine \"serve\" requires media.onscreen_text.base_url to be an http(s) URL with a host")
+	}
+	if u.User != nil {
+		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.base_url must not embed credentials (user:password@host)")
+	}
+	return nil
+}
+
+// validateOnscreenTextNumbers applies the number rules of SPEC §8.12.1. They
+// hold also while the engine is off.
+func (c *Config) validateOnscreenTextNumbers() error {
+	finite := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+	if !finite(c.OnscreenTextIntervalS) || c.OnscreenTextIntervalS < MinOnscreenTextIntervalS {
+		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.interval_s must be a finite number of at least %v, got %v", MinOnscreenTextIntervalS, c.OnscreenTextIntervalS)
+	}
+	if c.OnscreenTextImageHeight < MinOnscreenTextImageHeight {
+		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.image_height must be at least %d, got %d", MinOnscreenTextImageHeight, c.OnscreenTextImageHeight)
+	}
+	if !finite(c.OnscreenTextMinScore) || c.OnscreenTextMinScore < 0 || c.OnscreenTextMinScore > 1 {
+		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.min_score must be a finite number in [0, 1], got %v", c.OnscreenTextMinScore)
+	}
+	if !finite(c.OnscreenTextPersistentShare) || c.OnscreenTextPersistentShare <= 0 || c.OnscreenTextPersistentShare > 1 {
+		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.persistent_share must be a finite number in (0, 1], got %v", c.OnscreenTextPersistentShare)
+	}
+	// An infinite timeout_per_media_second is refused like NaN: the file
+	// loader rejects both, so a saved config must never hold one.
+	if c.OnscreenTextTimeout < 0 || !finite(c.OnscreenTextTimeoutPerMediaSecond) || c.OnscreenTextTimeoutPerMediaSecond < 0 {
+		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.timeout and media.onscreen_text.timeout_per_media_second must be non-negative and finite")
+	}
+	return nil
+}
+
 // persistableShotsBaseURL is media.shots.base_url as it may be written to a
 // file: without query, fragment or user information. A token in the query is
 // accepted at runtime (shots.ShotsEndpoint keeps it), but a persisted config
 // or snapshot must not store it in plain text. A value that does not parse is
 // written as is; validation rejects it at startup anyway.
 func persistableShotsBaseURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
-		return raw
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Opaque != "" || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		// Only an absolute http(s) URL with a host is persisted. Any other
+		// value (one that does not parse, an opaque form such as
+		// http:user:pw@host, a relative path) can hold a token or user
+		// information in a part that the strip below does not reach.
+		// Validation rejects it for a step that is on, and a step that is
+		// off does not need it.
+		return ""
 	}
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
 	return u.String()

@@ -1373,6 +1373,74 @@ media:
 - A vision binding with no credential is not an error: the daemon logs one
   warning and captions nothing.
 
+### Shot on-screen text (`media.onscreen_text`)
+
+Shot on-screen text (SPEC §8.12) reads the text that the picture of a video
+shows: names, captions, tickers, scores and logos. An OCR backend reads sampled
+frames of each shot, and the text of each shot becomes one search result with
+the shot's time range. A question about a name or a number that the screen
+shows, and that nobody says, then finds the shot. On-screen text is **off** by
+default.
+
+It needs shot detection (`media.shots.detector` is `ffmpeg` or `serve`).
+Without it, `engine: serve` is `CONFIG_INVALID`.
+
+```yaml
+media:
+  shots:
+    detector: ffmpeg
+  onscreen_text:
+    engine: serve                     # off (default) | serve
+    base_url: http://127.0.0.1:8766   # REQUIRED for serve: POST /ocr
+    interval_s: 2.0                   # longest time between two sampled frames of a shot; at least 0.5
+    image_height: 720                 # height the backend reads each frame at; at least 64
+    min_score: 0.6                    # a line with a lower score is dropped; 0 to 1
+    persistent_share: 0.5             # share of all sampled frames that makes a text persistent
+    timeout: 10m                      # floor of the bound on one call
+    timeout_per_media_second: 1.0     # seconds of bound for each second of media
+```
+
+- **One request for each video.** The daemon samples frames from each shot
+  with the keyframe formula, with one frame for each `interval_s` seconds at
+  most, and sends the times in one `POST {base_url}/ocr` request with the
+  absolute media path and `image_height`. The backend decodes the frames and
+  answers with the lines of text, each with a box, a score and an optional
+  `role` (for example `ticker` or `logo`). The reference backend is
+  `dirstral-annotator serve --ocr`; it can share its process and `base_url`
+  with the served shot detector. At the default interval, one hour of video is
+  about 1800 frames.
+- **What becomes a chunk.** The daemon drops lines shorter than 2 characters,
+  lines below `min_score` and lines with a bad box. A text that stays at the
+  same place in at least `persistent_share` of all sampled frames of a video
+  (a logo, a watermark) is persistent: it gets one chunk for the whole video,
+  and it is left out of the shot chunks. The other lines of a shot are grouped
+  by text, one line in the chunk for each text, in reading order.
+- **Role.** A chunk carries the attribute `role` only when every text in it has
+  the same role. The `attributes` filter then selects it, for example
+  `{"role": ["lower_third"]}`. The `entities`, `events` and `sources` filters
+  never select on-screen text. The role values come from the backend; dir2mcp
+  defines none.
+- **Its own step.** On-screen text runs at the end of each scan, after shot
+  detection and captions. Turning it on for an indexed corpus reads every
+  video without reprocessing anything else.
+- **What requests a video again.** The response of each video is stored. A
+  video is requested again when its content changes, when its shots change,
+  when `interval_s` or `image_height` changes, after a failed request, and on
+  a forced reindex. A change of `min_score`, `persistent_share` or
+  `security.secret_patterns` rebuilds the text from the stored response, with
+  no new request.
+- **Failures.** A failed request logs a warning, counts in the run's error
+  total and records `ONSCREEN_TEXT_FAILED` in the run manifest. The document
+  keeps its status and its earlier on-screen text, and the next scan requests
+  the video again.
+- **Changed media.** When a video's content changes, its on-screen text is
+  retired, also while the engine is off. Search never returns text of content
+  that is gone.
+- **Secrets.** Each text passes `security.secret_patterns` when the chunks are
+  built. A matching text is left out of every chunk, and a chunk whose full text
+  still matches is left out. The warning names the video and a time, never the
+  match.
+
 ### Fully local / no-egress setup
 
 The default quickstart (and `.env.example`) configures **cloud** providers, so a corpus is processed by third-party APIs (Mistral for embeddings/OCR/STT/generation, ElevenLabs for voice). If your data must **not leave the host** (data-residency / compliance / on-prem archives), configure every capability against endpoints you run — dir2mcp treats a self-hosted provider as first-class (SPEC §8.5) and needs no cloud key.
