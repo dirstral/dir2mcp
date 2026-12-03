@@ -1647,6 +1647,30 @@ Each `dir2mcp up` instance reports a unique MCP server name derived from the ind
 - Override via YAML (`server.name: my-alias`) or env (`DIR2MCP_SERVER_NAME=my-alias`). Overrides apply verbatim and bypass the default generated name, including the `dir2mcp-dev-...` prefix used by dev builds.
 - The `dir2mcp up` banner prints a ready-to-paste `claude mcp add --transport http <name> <url> ...` line using this name; the client-side alias you register with is yours to choose.
 
+### TLS (`server.tls`)
+
+dir2mcp terminates TLS itself when you give it a certificate and a key: the `--tls-cert` and `--tls-key` flags, or `server.tls.cert_file` and `server.tls.key_file`. The connection URL then starts with `https://`.
+
+```yaml
+server:
+  tls:
+    cert_file: /etc/dir2mcp/server.crt
+    key_file: /etc/dir2mcp/server.key
+    key_exchange: hybrid      # hybrid (default) | hybrid_only
+```
+
+- The listener accepts **TLS 1.3 only**. A client that offers only TLS 1.2 or an earlier version fails the handshake. TLS 1.2 has no post-quantum key exchange, so an attacker could record the traffic now and decrypt it later with a quantum computer.
+- `server.tls.key_exchange` selects the key exchange groups:
+  - `hybrid` (the default): the listener prefers the hybrid post-quantum group `X25519MLKEM768` (ML-KEM-768 with X25519). A client that does not offer it gets `X25519`. The listener offers these two groups and no other, so a client that offers only `P-256` fails the handshake.
+  - `hybrid_only`: the listener accepts `X25519MLKEM768` only. A client that does not offer it fails the handshake. The connection keeps the X25519 half, so it is never weaker than `hybrid`.
+  - No value selects a pure post-quantum group.
+  - Another value stops `dir2mcp up` with `TLS_CONFIG_INVALID`. The value is checked also when no certificate is set.
+- The flat spellings `server_tls_key_exchange` and `tls_key_exchange` work too, as for the certificate keys.
+- Only an `X25519MLKEM768` connection resists a later quantum attack on its key exchange. An `X25519` connection, which `hybrid` still accepts, does not. Chrome, Firefox, curl with OpenSSL 3.5 or later, and Go 1.24 or later offer `X25519MLKEM768`. Use `hybrid_only` only when you know that every client offers it.
+- `GODEBUG=tlsmlkem=0` removes `X25519MLKEM768` from Go's TLS library. `dir2mcp up` then writes a warning at startup: the `hybrid` listener and outbound HTTPS fall back to `X25519`, and a `hybrid_only` listener refuses every handshake.
+- The certificate and its signature algorithm (RSA, ECDSA) are your choice. Move to an ML-DSA certificate when Go's TLS library and your CA support one.
+- When a reverse proxy or a tunnel terminates TLS in front of dir2mcp, these settings do not apply to that hop. See [TLS at a proxy or tunnel](deployment.md#tls-at-a-proxy-or-tunnel).
+
 ### Reranking (optional)
 
 An optional post-fusion **reranking** stage can re-score retrieval candidates with a cross-encoder for higher answer quality. It is **capability-driven** — it activates automatically when a rerank provider credential is present (the same way the Mistral key gates embedding/OCR). A missing credential is a startup condition, not a query failure: in auto mode reranking simply stays off (silent); if you explicitly set `rerank.enabled: true` without a credential the server warns at startup and runs without reranking. Once active it is **fail-open** — any *runtime* provider error (network, rate limit, non-2xx) silently falls back to the normal fused order, so a query never fails because reranking failed. Spec: `dirstral-spec/docs/SPEC.md` §9.1.1.
