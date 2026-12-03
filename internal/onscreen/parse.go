@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -219,12 +219,54 @@ func jsonInt(raw json.RawMessage) (int, bool) {
 	if err := json.Unmarshal(raw, &num); err != nil {
 		return 0, false
 	}
-	r, ok := new(big.Rat).SetString(num.String())
-	if !ok || !r.IsInt() || !r.Num().IsInt64() {
+	return exactInt(num.String())
+}
+
+// exactInt reads the text of a valid JSON number as an exact integer that
+// fits an int. The cost is linear in the length of the text: the exponent
+// is compared with the number of digits before any expansion, so a value
+// such as 1e1000000 is refused without building it.
+func exactInt(s string) (int, bool) {
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign, s = "-", s[1:]
+	}
+	mant, expText := s, ""
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		mant, expText = s[:i], s[i+1:]
+	}
+	intPart, frac := mant, ""
+	if i := strings.IndexByte(mant, '.'); i >= 0 {
+		intPart, frac = mant[:i], mant[i+1:]
+	}
+	// The value is digits * 10^(exp - len(frac)).
+	digits := strings.TrimLeft(intPart+frac, "0")
+	if digits == "" {
+		return 0, true // zero, whatever the exponent
+	}
+	var exp int64
+	if expText != "" {
+		e, err := strconv.ParseInt(expText, 10, 64)
+		// A nonzero value with an exponent beyond ±2^62 is either far above
+		// the int range or below 1, so it is not a valid time.
+		if err != nil || e > 1<<62 || e < -(1<<62) {
+			return 0, false
+		}
+		exp = e
+	}
+	significant := strings.TrimRight(digits, "0")
+	// The value is significant * 10^scale, and significant has no trailing
+	// zero, so a negative scale leaves a fraction.
+	scale := exp - int64(len(frac)) + int64(len(digits)-len(significant))
+	if scale < 0 {
 		return 0, false
 	}
-	n := r.Num().Int64()
-	if n > math.MaxInt || n < math.MinInt {
+	// An int64 has at most 19 digits.
+	if int64(len(significant))+scale > 19 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(sign+significant+strings.Repeat("0", int(scale)), 10, 64)
+	if err != nil || n > math.MaxInt || n < math.MinInt {
 		return 0, false
 	}
 	return int(n), true

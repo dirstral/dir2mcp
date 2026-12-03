@@ -6644,8 +6644,10 @@ func (c *Config) validateOnscreenTextNumbers() error {
 	if !finite(c.OnscreenTextPersistentShare) || c.OnscreenTextPersistentShare <= 0 || c.OnscreenTextPersistentShare > 1 {
 		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.persistent_share must be a finite number in (0, 1], got %v", c.OnscreenTextPersistentShare)
 	}
-	if c.OnscreenTextTimeout < 0 || math.IsNaN(c.OnscreenTextTimeoutPerMediaSecond) || c.OnscreenTextTimeoutPerMediaSecond < 0 {
-		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.timeout and media.onscreen_text.timeout_per_media_second must be non-negative")
+	// An infinite timeout_per_media_second is refused like NaN: the file
+	// loader rejects both, so a saved config must never hold one.
+	if c.OnscreenTextTimeout < 0 || !finite(c.OnscreenTextTimeoutPerMediaSecond) || c.OnscreenTextTimeoutPerMediaSecond < 0 {
+		return fmt.Errorf("CONFIG_INVALID: media.onscreen_text.timeout and media.onscreen_text.timeout_per_media_second must be non-negative and finite")
 	}
 	return nil
 }

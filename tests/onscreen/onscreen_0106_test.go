@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dirstral/dir2mcp/internal/onscreen"
 	"github.com/dirstral/dir2mcp/internal/shots"
@@ -418,6 +419,42 @@ func TestOnscreen0106_TransportErrorsHoldNoURL(t *testing.T) {
 	cancel()
 	if _, err := onscreen.NewClient(srv.URL).Read(ctx, "/media/news.mp4", []int{1000}, 720); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled read: err = %v, want context.Canceled", err)
+	}
+}
+
+// TestOnscreen0106_HugeExponentsAreRefusedFast: a t_ms with an exponent far
+// outside the int range is refused without expanding the number, so a large
+// response of such frames parses in linear time. Exact forms still work.
+func TestOnscreen0106_HugeExponentsAreRefusedFast(t *testing.T) {
+	line := `[{"text": "Jane Roe", "box": [0.1, 0.7, 0.6, 0.8], "score": 0.9}]`
+	var b strings.Builder
+	b.WriteString(`{"engine": {"name": "p", "version": "1"}, "frames": [`)
+	const n = 2000
+	for i := 0; i < n; i++ {
+		b.WriteString(`{"t_ms": 1e1000000, "lines": []},{"t_ms": 1e-1000000, "lines": []},`)
+	}
+	b.WriteString(`{"t_ms": 0e-1000000, "lines": ` + line + `},`)
+	b.WriteString(`{"t_ms": 10000e-1, "lines": ` + line + `},`)
+	b.WriteString(`{"t_ms": 0.2e4, "lines": ` + line + `},`)
+	b.WriteString(`{"t_ms": -5e0, "lines": ` + line + `},`)
+	b.WriteString(`{"t_ms": 9223372036854775808, "lines": ` + line + `},`)
+	b.WriteString(`{"t_ms": 3e-0, "lines": ` + line + `}]}`)
+	start := time.Now()
+	_, frames, err := onscreen.Parse([]byte(b.String()), []int{0, 3, 1000, 2000}, 0.6)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	// Before the fix, each 1e1000000 cost tens of milliseconds, so this
+	// response took more than a minute.
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("Parse took %v, want linear time", d)
+	}
+	var got []int
+	for _, f := range frames {
+		got = append(got, f.TMS)
+	}
+	if !reflect.DeepEqual(got, []int{0, 3, 1000, 2000}) {
+		t.Fatalf("kept times = %v, want [0 3 1000 2000]", got)
 	}
 }
 

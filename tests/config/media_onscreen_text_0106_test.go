@@ -109,6 +109,8 @@ func TestMediaOnscreenText0106_ProgrammaticNonFinite(t *testing.T) {
 		"interval_s inf":       func(c *config.Config) { c.OnscreenTextIntervalS = math.Inf(1) },
 		"min_score nan":        func(c *config.Config) { c.OnscreenTextMinScore = math.NaN() },
 		"persistent_share nan": func(c *config.Config) { c.OnscreenTextPersistentShare = math.NaN() },
+		// SaveFile would write +Inf, which LoadFile refuses.
+		"timeout_per_media_second inf": func(c *config.Config) { c.OnscreenTextTimeoutPerMediaSecond = math.Inf(1) },
 	} {
 		cfg := config.Default()
 		cfg.RootDir = t.TempDir()
