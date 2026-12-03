@@ -6,9 +6,9 @@
 // exchange groups:
 //
 //   - hybrid (the default): the hybrid post-quantum group X25519MLKEM768 is
-//     supported and preferred. A client that does not offer it gets the
-//     classical X25519, or P-256 when it offers neither (a client restricted
-//     to FIPS-approved groups, for example);
+//     supported and preferred. A client that does not offer it gets a
+//     classical group, X25519 or P-256, so a client restricted to
+//     FIPS-approved groups can connect;
 //   - hybrid_only: X25519MLKEM768 only. A client that does not offer it fails
 //     the handshake.
 //
@@ -52,8 +52,9 @@ func NormalizeKeyExchange(value string) (string, error) {
 
 // CurvePreferences returns the key exchange groups of a mode. crypto/tls
 // ignores the order of the list and always prefers a post-quantum group, so
-// X25519MLKEM768 is preferred whenever the client offers it, and X25519 is
-// preferred to P-256.
+// X25519MLKEM768 is preferred whenever the client offers it. Between X25519
+// and P-256, crypto/tls prefers a group the client sent a key share for (to
+// avoid a HelloRetryRequest), then X25519.
 func CurvePreferences(keyExchange string) ([]tls.CurveID, error) {
 	mode, err := NormalizeKeyExchange(keyExchange)
 	if err != nil {

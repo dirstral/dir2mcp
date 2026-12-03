@@ -217,8 +217,8 @@ func TestTLSListener0107_HybridAcceptsX25519(t *testing.T) {
 
 // TestTLSListener0107_HybridOfferedGroupsAreExact: the hybrid listener sets
 // its groups explicitly: X25519MLKEM768, X25519 and P-256, and nothing else.
-// A P-256-only client negotiates P-256, a client with X25519 and P-256 gets
-// X25519, and a client that offers only the P-256 hybrid (which the listener
+// A P-256-only client negotiates P-256, a Go client with X25519 and P-256
+// (which sends its key share for X25519) gets X25519, and a client that offers only the P-256 hybrid (which the listener
 // does not list) fails the handshake.
 func TestTLSListener0107_HybridOfferedGroupsAreExact(t *testing.T) {
 	// Go reads GODEBUG at run time: tlsmlkem=0 from the caller would remove

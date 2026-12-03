@@ -1661,7 +1661,7 @@ server:
 
 - The listener accepts **TLS 1.3 only**. A client that offers only TLS 1.2 or an earlier version fails the handshake. TLS 1.2 has no post-quantum key exchange, so an attacker could record the traffic now and decrypt it later with a quantum computer.
 - `server.tls.key_exchange` selects the key exchange groups:
-  - `hybrid` (the default): the listener prefers the hybrid post-quantum group `X25519MLKEM768` (ML-KEM-768 with X25519). A client that does not offer it gets the classical `X25519`, or `P-256` when it offers neither (a client restricted to FIPS-approved groups, for example). The listener offers these three groups and no other.
+  - `hybrid` (the default): the listener prefers the hybrid post-quantum group `X25519MLKEM768` (ML-KEM-768 with X25519). A client that does not offer it gets a classical group, `X25519` or `P-256`, so a client restricted to FIPS-approved groups can connect. Go picks the classical group the client sent a key share for, to save a round trip, and otherwise `X25519`. The listener offers these three groups and no other.
   - `hybrid_only`: the listener accepts `X25519MLKEM768` only. A client that does not offer it fails the handshake. The connection keeps the X25519 half, so it is never weaker than `hybrid`.
   - No value selects a pure post-quantum group.
   - Another value stops `dir2mcp up` with `TLS_CONFIG_INVALID`. The value is checked also when no certificate is set.
