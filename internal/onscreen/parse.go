@@ -1,15 +1,14 @@
 package onscreen
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/dirstral/dir2mcp/internal/jsonval"
 )
 
 // MinTextRunes is the shortest normalized line text that is kept, in Unicode
@@ -53,13 +52,13 @@ func decodeEnvelope(body []byte) (Engine, []json.RawMessage, error) {
 	if err := json.Unmarshal(top["engine"], &engine); err != nil || engine == nil {
 		return Engine{}, nil, fmt.Errorf("%w: no engine object", errUndecodable)
 	}
-	name, nameOK := jsonString(engine["name"])
-	version, versionOK := jsonString(engine["version"])
+	name, nameOK := jsonval.String(engine["name"])
+	version, versionOK := jsonval.String(engine["version"])
 	name, version = strings.TrimSpace(name), strings.TrimSpace(version)
 	if !nameOK || !versionOK || name == "" || version == "" {
 		return Engine{}, nil, fmt.Errorf("%w: the engine has no name and version", errUndecodable)
 	}
-	frames, ok := jsonArray(top["frames"])
+	frames, ok := jsonval.Array(top["frames"])
 	if !ok {
 		return Engine{}, nil, fmt.Errorf("%w: no frames array", errUndecodable)
 	}
@@ -106,11 +105,11 @@ func parseFrame(raw json.RawMessage, minScore float64) (Frame, bool) {
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 		return Frame{}, false
 	}
-	tms, ok := jsonInt(fields["t_ms"])
+	tms, ok := jsonval.Int(fields["t_ms"])
 	if !ok {
 		return Frame{}, false
 	}
-	rawLines, ok := jsonArray(fields["lines"])
+	rawLines, ok := jsonval.Array(fields["lines"])
 	if !ok {
 		return Frame{}, false
 	}
@@ -133,12 +132,12 @@ func parseLine(raw json.RawMessage, minScore float64) (Line, bool) {
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 		return Line{}, false
 	}
-	text, _ := jsonString(fields["text"])
+	text, _ := jsonval.String(fields["text"])
 	text = NormalizeText(text)
 	if utf8.RuneCountInString(text) < MinTextRunes {
 		return Line{}, false
 	}
-	score, ok := jsonNumber(fields["score"])
+	score, ok := jsonval.Number(fields["score"])
 	if !ok || score < 0 || score > 1 || score < minScore {
 		return Line{}, false
 	}
@@ -146,19 +145,19 @@ func parseLine(raw json.RawMessage, minScore float64) (Line, bool) {
 	if !ok {
 		return Line{}, false
 	}
-	role, _ := jsonString(fields["role"])
+	role, _ := jsonval.String(fields["role"])
 	return Line{Text: text, Box: box, Role: strings.TrimSpace(role)}, true
 }
 
 // parseBox reads [x1, y1, x2, y2] and checks the box rules of SPEC §8.12.4.
 func parseBox(raw json.RawMessage) (Box, bool) {
-	items, ok := jsonArray(raw)
+	items, ok := jsonval.Array(raw)
 	if !ok || len(items) != 4 {
 		return Box{}, false
 	}
 	var v [4]float64
 	for i, item := range items {
-		n, ok := jsonNumber(item)
+		n, ok := jsonval.Number(item)
 		if !ok || n < 0 || n > 1 {
 			return Box{}, false
 		}
@@ -176,112 +175,4 @@ func parseBox(raw json.RawMessage) (Box, bool) {
 // case (SPEC §8.12.4).
 func NormalizeText(text string) string {
 	return strings.Join(strings.Fields(text), " ")
-}
-
-// jsonString reads a JSON string. ok is false for an absent member, null or
-// another type.
-func jsonString(raw json.RawMessage) (string, bool) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || raw[0] != '"' {
-		return "", false
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return "", false
-	}
-	return s, true
-}
-
-// jsonNumber reads a finite JSON number. ok is false for an absent member,
-// null, a string or another type.
-func jsonNumber(raw json.RawMessage) (float64, bool) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) {
-		return 0, false
-	}
-	var n float64
-	if err := json.Unmarshal(raw, &n); err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-		return 0, false
-	}
-	return n, true
-}
-
-// jsonInt reads a JSON number whose exact value is an integer that fits an
-// int, so 1000, 1000.0 and 1e3 are the same time. The check runs on the
-// decimal text, not on a float64: 1000.00000000000001 is not 1000, although
-// a float64 rounds it to 1000. ok is false for any other value.
-func jsonInt(raw json.RawMessage) (int, bool) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) {
-		return 0, false
-	}
-	var num json.Number
-	if err := json.Unmarshal(raw, &num); err != nil {
-		return 0, false
-	}
-	return exactInt(num.String())
-}
-
-// exactInt reads the text of a valid JSON number as an exact integer that
-// fits an int. The cost is linear in the length of the text: the exponent
-// is compared with the number of digits before any expansion, so a value
-// such as 1e1000000 is refused without building it.
-func exactInt(s string) (int, bool) {
-	sign := ""
-	if strings.HasPrefix(s, "-") {
-		sign, s = "-", s[1:]
-	}
-	mant, expText := s, ""
-	if i := strings.IndexAny(s, "eE"); i >= 0 {
-		mant, expText = s[:i], s[i+1:]
-	}
-	intPart, frac := mant, ""
-	if i := strings.IndexByte(mant, '.'); i >= 0 {
-		intPart, frac = mant[:i], mant[i+1:]
-	}
-	// The value is digits * 10^(exp - len(frac)).
-	digits := strings.TrimLeft(intPart+frac, "0")
-	if digits == "" {
-		return 0, true // zero, whatever the exponent
-	}
-	var exp int64
-	if expText != "" {
-		e, err := strconv.ParseInt(expText, 10, 64)
-		// A nonzero value with an exponent beyond ±2^62 is either far above
-		// the int range or below 1, so it is not a valid time.
-		if err != nil || e > 1<<62 || e < -(1<<62) {
-			return 0, false
-		}
-		exp = e
-	}
-	significant := strings.TrimRight(digits, "0")
-	// The value is significant * 10^scale, and significant has no trailing
-	// zero, so a negative scale leaves a fraction.
-	scale := exp - int64(len(frac)) + int64(len(digits)-len(significant))
-	if scale < 0 {
-		return 0, false
-	}
-	// An int64 has at most 19 digits.
-	if int64(len(significant))+scale > 19 {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(sign+significant+strings.Repeat("0", int(scale)), 10, 64)
-	if err != nil || n > math.MaxInt || n < math.MinInt {
-		return 0, false
-	}
-	return int(n), true
-}
-
-// jsonArray reads a JSON array into its items. ok is false for an absent
-// member, null or another type.
-func jsonArray(raw json.RawMessage) ([]json.RawMessage, bool) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || raw[0] != '[' {
-		return nil, false
-	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, false
-	}
-	return items, true
 }

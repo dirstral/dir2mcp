@@ -1546,6 +1546,84 @@ media:
 - **Privacy.** A synopsis lists the people that a recording names, also
   private persons, and every client that can search the corpus can read it.
 
+### Face detection (`media.faces`)
+
+Face detection (SPEC §8.14) finds where faces are in the keyframes of each
+shot. A detection backend returns a box and a score for each face, and dir2mcp
+keeps three values for each shot: the number of faces, the share of the
+keyframes that show a face, and the size of the largest face. These values
+tell an interview from a crowd, and a close shot from a wide one. Face
+detection is **off** by default.
+
+The step is **detection only**. It finds that a face is in a frame and where.
+It never finds whose face it is. dir2mcp does not store or return a face
+embedding, an identity, a cluster of faces or an inferred attribute such as an
+age, a gender or an emotion. A member of the response that the contract does
+not define is dropped before the response is stored. Identity stays with
+recognition (`recognize`), which is a separate step.
+
+It needs shot detection (`media.shots.detector` is `ffmpeg` or `serve`).
+Without it, `engine: serve` is `CONFIG_INVALID`.
+
+```yaml
+media:
+  shots:
+    detector: ffmpeg
+  faces:
+    engine: serve                     # off (default) | serve
+    base_url: http://127.0.0.1:8766   # REQUIRED for serve: POST /faces
+    image_height: 720                 # height the backend decodes each keyframe at; at least 64; never scaled up
+    min_score: 0.6                    # a face with a lower score is not counted; 0 to 1
+    min_face_px: 24                   # a face whose shorter side is smaller (in pixels of the decoded frame) is not counted; at least 8
+    max_faces_per_frame: 32           # faces counted on one keyframe, highest scores first; at least 1
+    timeout: 10m                      # floor of the bound on one call
+    timeout_per_media_second: 1.0     # seconds of bound for each second of media
+```
+
+- **One request for each video.** The daemon sends the keyframe times of all
+  shots in one `POST {base_url}/faces` request with the absolute media path and
+  `image_height`. The keyframes are the ones of shot detection, so
+  `media.shots.max_keyframe_gap_s` decides how many frames of a long shot the
+  backend reads. The backend decodes the frames and answers with a box, a
+  score and optional landmarks for each face. The daemon decodes no frame for
+  this step. A served face detector can share its process and `base_url` with
+  the served shot detector and the on-screen text backend.
+- **Per-shot values.** For each shot the daemon stores `frames` (its
+  keyframes), `face_frames` (keyframes with at least one face), `face_count`
+  (the most faces on one keyframe), `face_frame_share` and
+  `largest_face_share` (the area of the largest face divided by the frame
+  area). Only the faces that pass `min_score`, `min_face_px` and
+  `max_faces_per_frame` count. These three limits apply to the per-shot
+  values only: the stored response keeps every valid face that the backend
+  returned, so a change of a limit needs no new request. The two shares are
+  rounded to four decimal places. The values are in
+  the index (`media_shot_faces`). No `search`, `ask` or other tool returns them
+  in this version, and no search result changes when the step is on.
+- **Its own step.** Face detection runs at the end of each scan, after shot
+  detection. Turning it on for an indexed corpus reads every video without
+  reprocessing anything else.
+- **What requests a video again.** The normalized response of each video is
+  stored. A video is requested again when its content changes, when its shots
+  change, when `image_height` changes, when a change of
+  `media.shots.max_keyframe_gap_s` moves a keyframe, after a failed request,
+  and on a forced reindex. A change of `min_score`, `min_face_px` or
+  `max_faces_per_frame` rebuilds the per-shot values from the stored response,
+  with no new request.
+- **Failures.** A failed request logs a warning, counts in the run's error
+  total and records `FACES_FAILED` in the run manifest. The document keeps its
+  status, and the next scan requests the video again. The earlier per-shot
+  values stay only when the content of the video did not change: changed
+  content deletes them before the request (see **Changed media**).
+- **Changed media.** When a video's content changes, its per-shot values are
+  deleted, also while the engine is off. The stored response stays, unused,
+  until a new response replaces it.
+- **Privacy.** A face box tells where a person is in a frame, not who the
+  person is. It can still be personal data. The request sends the media path,
+  the keyframe times and `image_height` only to the host of `base_url`, and
+  the boxes come back only from that host: the client follows no
+  redirect and uses no HTTP proxy from the environment. Run the backend on the
+  same host as the daemon, or on a host that you trust with the frames.
+
 ### Fully local / no-egress setup
 
 The default quickstart (and `.env.example`) configures **cloud** providers, so a corpus is processed by third-party APIs (Mistral for embeddings/OCR/STT/generation, ElevenLabs for voice). If your data must **not leave the host** (data-residency / compliance / on-prem archives), configure every capability against endpoints you run — dir2mcp treats a self-hosted provider as first-class (SPEC §8.5) and needs no cloud key.

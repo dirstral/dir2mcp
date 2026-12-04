@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/dirstral/dir2mcp/internal/config"
@@ -207,35 +206,12 @@ type onscreenOutcome struct {
 }
 
 // requestParallel requests the videos with OnscreenTextWorkers workers and
-// streams the outcomes. A cancelled context stops the workers from starting a
-// new video; the channel closes when every started request has returned.
+// streams the outcomes (requestInParallel).
 func (r *onscreenRun) requestParallel(ctx context.Context, todo []onscreenJob) <-chan onscreenOutcome {
-	jobs := make(chan onscreenJob)
-	out := make(chan onscreenOutcome)
-	var wg sync.WaitGroup
-	for range OnscreenTextWorkers {
-		wg.Go(func() {
-			for job := range jobs {
-				resp, err := r.request(ctx, job)
-				out <- onscreenOutcome{job: job, resp: resp, err: err}
-			}
-		})
-	}
-	go func() {
-		defer close(jobs)
-		for _, job := range todo {
-			select {
-			case jobs <- job:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	go func() {
-		wg.Wait()
-		close(out)
-	}()
-	return out
+	return requestInParallel(ctx, OnscreenTextWorkers, todo, func(job onscreenJob) onscreenOutcome {
+		resp, err := r.request(ctx, job)
+		return onscreenOutcome{job: job, resp: resp, err: err}
+	})
 }
 
 // request localizes the media and sends one request for the video under the

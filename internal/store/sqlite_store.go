@@ -997,6 +997,31 @@ CREATE TABLE IF NOT EXISTS media_synopses (
   FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS media_faces (
+  doc_id INTEGER PRIMARY KEY,
+  content_hash TEXT NOT NULL DEFAULT '',
+  request_hash TEXT NOT NULL DEFAULT '',
+  engine_json TEXT NOT NULL DEFAULT '',
+  response BLOB,
+  rules_json TEXT NOT NULL DEFAULT '',
+  created_unix INTEGER NOT NULL DEFAULT 0,
+  failed_unix INTEGER NOT NULL DEFAULT 0,
+  FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS media_shot_faces (
+  doc_id INTEGER NOT NULL,
+  start_ms INTEGER NOT NULL,
+  end_ms INTEGER NOT NULL,
+  frames INTEGER NOT NULL,
+  face_frames INTEGER NOT NULL,
+  face_count INTEGER NOT NULL,
+  face_frame_share REAL NOT NULL,
+  largest_face_share REAL NOT NULL,
+  PRIMARY KEY (doc_id, start_ms),
+  FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS mcp_sessions (
   session_id TEXT PRIMARY KEY,
   created_unix INTEGER NOT NULL,
