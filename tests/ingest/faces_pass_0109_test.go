@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log"
@@ -123,6 +124,7 @@ type facesRig struct {
 	root  string
 	video string
 	st    *store.SQLiteStore
+	db    string // path of the store's sqlite file
 	rec   *countingRecognizer
 	det   *fakeShotDetector
 	be    *fakeFacesBackend
@@ -134,8 +136,14 @@ func newFacesRig(t *testing.T) *facesRig {
 	root := testutil.TempDir(t)
 	video := filepath.Join(root, "news.mp4")
 	writeFile(t, video, "fake-video-bytes")
+	db := filepath.Join(testutil.TempDir(t), "meta.sqlite")
+	st := store.NewSQLiteStore(db)
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Init(context.Background()); err != nil {
+		t.Fatalf("store init: %v", err)
+	}
 	return &facesRig{
-		root: root, video: video, st: newShotsStore(t), rec: &countingRecognizer{},
+		root: root, video: video, st: st, db: db, rec: &countingRecognizer{},
 		det: &fakeShotDetector{cuts: []int{4000}}, be: newFakeFacesBackend(t), logs: &syncBuffer{},
 	}
 }
@@ -541,14 +549,20 @@ func TestFaces0109_StaleRowsAreDeletedByTheSweep(t *testing.T) {
 	t.Parallel()
 	r := newFacesRig(t)
 	r.run(t, r.service(t, nil))
-	row := r.row(t)
-	row.ContentHash = "content-that-is-gone"
-	stored, err := r.st.FacesResponse(context.Background(), row.DocID)
+	// PutFaces refuses a response for other content, so the stale state is
+	// written with SQL: the stored response names content that is gone, and
+	// its rows stay.
+	db, err := sql.Open("sqlite", r.db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.st.PutFaces(context.Background(), row, stored, defaultValues); err != nil {
+	if _, err := db.ExecContext(context.Background(),
+		`UPDATE media_faces SET content_hash = 'content-that-is-gone'`); err != nil {
 		t.Fatal(err)
+	}
+	_ = db.Close()
+	if rows := r.values(t); len(rows) == 0 {
+		t.Fatal("setup: the stale response has no rows")
 	}
 	r.run(t, r.service(t, func(c *config.Config) { c.FacesEngine = "off" }))
 	if rows := r.values(t); len(rows) != 0 {

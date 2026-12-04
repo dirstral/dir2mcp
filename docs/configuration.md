@@ -1573,9 +1573,9 @@ media:
     engine: serve                     # off (default) | serve
     base_url: http://127.0.0.1:8766   # REQUIRED for serve: POST /faces
     image_height: 720                 # height the backend decodes each keyframe at; at least 64; never scaled up
-    min_score: 0.6                    # a face with a lower score is dropped; 0 to 1
-    min_face_px: 24                   # a face whose shorter side is smaller (in pixels of the decoded frame) is dropped; at least 8
-    max_faces_per_frame: 32           # faces kept on one keyframe, highest scores first; at least 1
+    min_score: 0.6                    # a face with a lower score is not counted; 0 to 1
+    min_face_px: 24                   # a face whose shorter side is smaller (in pixels of the decoded frame) is not counted; at least 8
+    max_faces_per_frame: 32           # faces counted on one keyframe, highest scores first; at least 1
     timeout: 10m                      # floor of the bound on one call
     timeout_per_media_second: 1.0     # seconds of bound for each second of media
 ```
@@ -1592,7 +1592,11 @@ media:
   keyframes), `face_frames` (keyframes with at least one face), `face_count`
   (the most faces on one keyframe), `face_frame_share` and
   `largest_face_share` (the area of the largest face divided by the frame
-  area). The two shares are rounded to four decimal places. The values are in
+  area). Only the faces that pass `min_score`, `min_face_px` and
+  `max_faces_per_frame` count. These three limits apply to the per-shot
+  values only: the stored response keeps every valid face that the backend
+  returned, so a change of a limit needs no new request. The two shares are
+  rounded to four decimal places. The values are in
   the index (`media_shot_faces`). No `search`, `ask` or other tool returns them
   in this version, and no search result changes when the step is on.
 - **Its own step.** Face detection runs at the end of each scan, after shot
@@ -1613,8 +1617,9 @@ media:
   deleted, also while the engine is off. The stored response stays, unused,
   until a new response replaces it.
 - **Privacy.** A face box tells where a person is in a frame, not who the
-  person is. It can still be personal data. The media path, the keyframe times
-  and the boxes go only to the host of `base_url`: the client follows no
+  person is. It can still be personal data. The request sends the media path,
+  the keyframe times and `image_height` only to the host of `base_url`, and
+  the boxes come back only from that host: the client follows no
   redirect and uses no HTTP proxy from the environment. Run the backend on the
   same host as the daemon, or on a host that you trust with the frames.
 

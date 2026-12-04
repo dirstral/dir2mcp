@@ -269,8 +269,10 @@ func (r *facesRun) settle(ctx context.Context, o facesOutcome) {
 		DocID: job.state.DocID, ContentHash: job.state.ContentHash, RequestHash: job.reqHash,
 		EngineJSON: o.resp.Engine.JSON(), RulesJSON: r.rules.JSON(), CreatedUnix: time.Now().Unix(),
 	}
-	// A document that a delete tombstoned during the request gets no row:
-	// the write is guarded by the active-document check.
+	// A document that a delete tombstoned during the request, or whose content
+	// changed during it, gets no row: the write is guarded by the active
+	// document and its current content hash, and the next scan requests the
+	// changed content.
 	if _, err := r.st.PutFaces(ctx, row, stored, values); err != nil && ctx.Err() == nil {
 		r.recordFailure(ctx, job.state, fmt.Errorf("store the response: %w", err))
 	}

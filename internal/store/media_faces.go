@@ -100,7 +100,9 @@ func (s *SQLiteStore) ShotFaces(ctx context.Context, docID int64) ([]faces.ShotV
 // Each replacement moves created_unix forward by at least one, also within
 // one second, so it names the response revision that a rebuild read. The
 // write is guarded by the active-document check, so a document that a delete
-// tombstoned during the request gets no row back; stored is then false.
+// tombstoned during the request gets no row back, and by the content hash: a
+// response for content that changed during the request is not stored. stored
+// is then false, and the next scan requests the video again.
 func (s *SQLiteStore) PutFaces(ctx context.Context, row FacesRow, response []byte, values []faces.ShotValues) (stored bool, err error) {
 	db, err := s.ensureDB(ctx)
 	if err != nil {
@@ -112,7 +114,9 @@ func (s *SQLiteStore) PutFaces(ctx context.Context, row FacesRow, response []byt
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if active, err := documentActive(ctx, tx, row.DocID); err != nil || !active {
+	// An empty hash never matches: a missing or tombstoned document reads as
+	// "", and a response must name the content that the backend read.
+	if current, err := documentContentHash(ctx, tx, row.DocID); err != nil || row.ContentHash == "" || current != row.ContentHash {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -168,6 +172,17 @@ func (s *SQLiteStore) RebuildShotFaces(ctx context.Context, docID, createdUnix i
 		return false, err
 	}
 	return true, nil
+}
+
+// documentContentHash returns the content_hash of an active document, inside
+// tx. A missing or tombstoned document gives "" and no error.
+func documentContentHash(ctx context.Context, tx *sql.Tx, docID int64) (string, error) {
+	var hash sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT content_hash FROM documents WHERE doc_id = ? AND deleted = 0`, docID).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return hash.String, err
 }
 
 // replaceShotFaces deletes all per-shot rows of a document and inserts

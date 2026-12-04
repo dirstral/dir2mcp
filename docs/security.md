@@ -16,11 +16,13 @@
 - These MCP clients do not follow HTTP redirects. A 3xx from the endpoint is
   reported as a failure, so connection headers stay on the configured host
 - Face detection (`media.faces`, off by default) is detection only. It stores
-  boxes and scores, never a face embedding, an identity, a cluster or an
+  boxes, scores and, when the backend returns them, five landmark points for
+  each face. It never stores a face embedding, an identity, a cluster or an
   inferred attribute such as an age, a gender or an emotion; a response member
-  that the contract does not define is dropped before it is stored. The media
-  path, the keyframe times and the face boxes go only to the host of
-  `media.faces.base_url`: the client follows no redirect and uses no HTTP proxy
+  that the contract does not define is dropped before it is stored. The
+  request sends the media path, the keyframe times and `image_height` only to
+  the host of `media.faces.base_url`, and the boxes come back only from that
+  host: the client follows no redirect and uses no HTTP proxy
   from the environment, and a transport error names no part of the URL. See
   [face detection](configuration.md#face-detection-mediafaces)
 - Every provider adapter (Anthropic, Cohere, ColBERT, ElevenLabs, Gemini,

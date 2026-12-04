@@ -131,7 +131,7 @@ func TestFaces0109_StoreOneTransaction(t *testing.T) {
 	before := facesRowOf(t, st, doc.DocID)
 
 	broken := []faces.ShotValues{{StartMS: 0, EndMS: 2000, Frames: 1}, {StartMS: 0, EndMS: 4000, Frames: 1}}
-	next := store.FacesRow{DocID: doc.DocID, ContentHash: "c2", RequestHash: "r2", EngineJSON: `{"name":"b","version":"2"}`,
+	next := store.FacesRow{DocID: doc.DocID, ContentHash: "c1", RequestHash: "r2", EngineJSON: `{"name":"b","version":"2"}`,
 		RulesJSON: `{"new":true}`, CreatedUnix: 100}
 	if ok, err := st.PutFaces(ctx, next, []byte(`{"new":true}`), broken); err == nil || ok {
 		t.Fatalf("PutFaces with a failing row insert: stored=%v err=%v, want an error", ok, err)
@@ -218,6 +218,34 @@ func TestFaces0109_StoreMediaChange(t *testing.T) {
 	if n, err := st.DeleteShotFaces(ctx, other.DocID); err != nil || n != 2 {
 		t.Fatalf("DeleteShotFaces: n=%d err=%v", n, err)
 	}
+}
+
+// TestFaces0109_StoreLateResponseForChangedContent: a response whose request
+// read content that changed during the request is not stored. The stored
+// response and the rows of the earlier content stay for the media change rule.
+func TestFaces0109_StoreLateResponseForChangedContent(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	doc := seedCaptionDoc(t, st, "news.mp4")
+	mustPutFaces(t, st, store.FacesRow{DocID: doc.DocID, ContentHash: "c1", RequestHash: "r1", RulesJSON: "{}", CreatedUnix: 7}, `{"v":1}`, oldValues)
+	changed := doc
+	changed.ContentHash = "c2"
+	if err := st.UpsertDocument(ctx, changed); err != nil {
+		t.Fatal(err)
+	}
+	late := store.FacesRow{DocID: doc.DocID, ContentHash: "c1", RequestHash: "r2", RulesJSON: "{}", CreatedUnix: 8}
+	if ok, err := st.PutFaces(ctx, late, []byte(`{"v":2}`), newValues); err != nil || ok {
+		t.Fatalf("PutFaces for content that changed: stored=%v err=%v, want false", ok, err)
+	}
+	assertFaces(t, st, store.FacesRow{DocID: doc.DocID, ContentHash: "c1", RequestHash: "r1", RulesJSON: "{}",
+		HasResponse: true, CreatedUnix: 7, ShotRows: 2}, `{"v":1}`, oldValues)
+	// An empty content hash never matches.
+	if ok, err := st.PutFaces(ctx, store.FacesRow{DocID: doc.DocID, CreatedUnix: 9}, []byte(`{}`), newValues); err != nil || ok {
+		t.Fatalf("PutFaces with no content hash: stored=%v err=%v, want false", ok, err)
+	}
+	// The response for the current content is stored.
+	current := store.FacesRow{DocID: doc.DocID, ContentHash: "c2", RequestHash: "r2", RulesJSON: "{}", CreatedUnix: 10}
+	mustPutFaces(t, st, current, `{"v":3}`, newValues)
 }
 
 // TestFaces0109_StoreTombstone: a tombstoned document loses the stored
