@@ -2368,6 +2368,10 @@ func (s *Service) finishScan(ctx context.Context, existing, seen map[string]stru
 	// detection and captions, so a video whose shots were just detected is
 	// read in the same scan.
 	s.runOnscreenTextPassLogged(ctx, s.isFullReindex())
+	// Face detection is its own step too (SPEC §8.14.2). It runs after shot
+	// detection, so a video whose shots were just detected is read in the
+	// same scan.
+	s.runFacesPassLogged(ctx, s.isFullReindex())
 	// The synopsis is its own step too (SPEC §8.13.2). It runs last, so it
 	// reads the shots, captions and on-screen text that this scan wrote.
 	s.runSynopsisPassLogged(ctx, s.isFullReindex())
@@ -2983,7 +2987,12 @@ func (s *Service) processDocument(ctx context.Context, f DiscoveredFile, secretP
 	// The same rule holds for on-screen text, also while its engine is off
 	// (SPEC §8.12.6).
 	s.retireOnscreenTextOnMediaChange(ctx, doc)
-	// And for the synopsis, also while the step is off (SPEC §8.13.6).
+	// The per-shot faces describe the media they were built from. Changed
+	// media deletes them now, also while face detection is off (SPEC
+	// §8.14.6).
+	s.deleteShotFacesOnMediaChange(ctx, doc)
+	// A synopsis is retired on changed media too, also while its step is off
+	// (SPEC §8.13.6).
 	s.retireSynopsisOnMediaChange(ctx, doc)
 
 	// Apply the #426 initial-status accounting. indexedPending tracks the ok case

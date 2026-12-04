@@ -976,6 +976,16 @@ type Config struct {
 	SynopsisMaxInputChars   int  // the largest input of one request, in code points
 	SynopsisMaxOutputTokens int  // the largest answer of one request, in tokens
 	SynopsisIncludeCaptions bool // add the shot captions to the input
+	// Face detection (SPEC §8.14, `media.faces.*`). Off by default. It needs
+	// shots. Detection only: boxes and scores, never an identity.
+	FacesEngine                string        // off | serve
+	FacesBaseURL               string        // serve: the backend's http(s) root
+	FacesImageHeight           int           // the height the backend decodes each keyframe at
+	FacesMinScore              float64       // a face with a lower score is dropped
+	FacesMinFacePX             int           // a face with a shorter side below this is dropped
+	FacesMaxFacesPerFrame      int           // the most faces kept on one keyframe
+	FacesTimeout               time.Duration // floor of the bound on one call
+	FacesTimeoutPerMediaSecond float64       // seconds of bound per second of media
 
 	// MediaSidecarsDisabled opts OUT of subtitle sidecar ingestion (spec
 	// §8.6.4). Sidecar ingestion is enabled by default (spec default
@@ -1811,6 +1821,14 @@ type fileConfig struct {
 	SynopsisMaxInputChars               *int
 	SynopsisMaxOutputTokens             *int
 	SynopsisIncludeCaptions             *bool
+	FacesEngine                         *string
+	FacesBaseURL                        *string
+	FacesImageHeight                    *int
+	FacesMinScore                       *float64
+	FacesMinFacePX                      *int
+	FacesMaxFacesPerFrame               *int
+	FacesTimeout                        *time.Duration
+	FacesTimeoutPerMediaSecond          *float64
 	QualityGatesEnabled                 *bool
 	LanguageDetectionEnabled            *bool
 	MediaSidecarsDisabled               *bool
@@ -2039,6 +2057,14 @@ type persistedConfig struct {
 	SynopsisMaxInputChars               int           `yaml:"media_synopsis_max_input_chars"`
 	SynopsisMaxOutputTokens             int           `yaml:"media_synopsis_max_output_tokens"`
 	SynopsisIncludeCaptions             bool          `yaml:"media_synopsis_include_captions"`
+	FacesEngine                         string        `yaml:"media_faces_engine"`
+	FacesBaseURL                        string        `yaml:"media_faces_base_url"`
+	FacesImageHeight                    int           `yaml:"media_faces_image_height"`
+	FacesMinScore                       float64       `yaml:"media_faces_min_score"`
+	FacesMinFacePX                      int           `yaml:"media_faces_min_face_px"`
+	FacesMaxFacesPerFrame               int           `yaml:"media_faces_max_faces_per_frame"`
+	FacesTimeout                        time.Duration `yaml:"media_faces_timeout"`
+	FacesTimeoutPerMediaSecond          float64       `yaml:"media_faces_timeout_per_media_second"`
 	QualityGatesEnabled                 bool          `yaml:"quality_gates_enabled"`
 	LanguageDetectionEnabled            bool          `yaml:"language_detection_enabled"`
 	MediaSidecarsDisabled               bool          `yaml:"media_sidecars_disabled"`
@@ -2375,6 +2401,13 @@ func Default() Config {
 		SynopsisMaxOutputTokens:        DefaultSynopsisMaxOutputTokens,
 
 		OnscreenTextTimeoutPerMediaSecond: DefaultOnscreenTextTimeoutPerMediaSecond,
+		FacesEngine:                       DefaultFacesEngine,
+		FacesImageHeight:                  DefaultFacesImageHeight,
+		FacesMinScore:                     DefaultFacesMinScore,
+		FacesMinFacePX:                    DefaultFacesMinFacePX,
+		FacesMaxFacesPerFrame:             DefaultFacesMaxFacesPerFrame,
+		FacesTimeout:                      DefaultFacesTimeout,
+		FacesTimeoutPerMediaSecond:        DefaultFacesTimeoutPerMediaSecond,
 		STTMistralModel:                   "voxtral-mini-latest",
 		STTElevenLabsModel:                "scribe_v1",
 		STTElevenLabsLanguageCode:         "",
@@ -2616,6 +2649,14 @@ func buildPersistedConfig(cfg *Config) persistedConfig {
 		SynopsisMaxInputChars:               cfg.SynopsisMaxInputChars,
 		SynopsisMaxOutputTokens:             cfg.SynopsisMaxOutputTokens,
 		SynopsisIncludeCaptions:             cfg.SynopsisIncludeCaptions,
+		FacesEngine:                         cfg.FacesEngine,
+		FacesBaseURL:                        persistableShotsBaseURL(cfg.FacesBaseURL),
+		FacesImageHeight:                    cfg.FacesImageHeight,
+		FacesMinScore:                       cfg.FacesMinScore,
+		FacesMinFacePX:                      cfg.FacesMinFacePX,
+		FacesMaxFacesPerFrame:               cfg.FacesMaxFacesPerFrame,
+		FacesTimeout:                        cfg.FacesTimeout,
+		FacesTimeoutPerMediaSecond:          cfg.FacesTimeoutPerMediaSecond,
 		QualityGatesEnabled:                 cfg.QualityGatesEnabled,
 		LanguageDetectionEnabled:            cfg.LanguageDetectionEnabled,
 		MediaSidecarsDisabled:               cfg.MediaSidecarsDisabled,
@@ -3171,6 +3212,7 @@ func applyOnscreenTextFileParsed(cfg *Config, fc fileConfig) {
 	setIfPresent(&cfg.OnscreenTextPersistentShare, fc.OnscreenTextPersistentShare)
 	setIfPresent(&cfg.OnscreenTextTimeout, fc.OnscreenTextTimeout)
 	setIfPresent(&cfg.OnscreenTextTimeoutPerMediaSecond, fc.OnscreenTextTimeoutPerMediaSecond)
+	applyFacesFileParsed(cfg, fc)
 	applySynopsisFileParsed(cfg, fc)
 }
 
@@ -4636,6 +4678,15 @@ var configKeyAliases = map[string]string{
 	"media_synopsis_max_input_chars":   "media.synopsis.max_input_chars",
 	"media_synopsis_max_output_tokens": "media.synopsis.max_output_tokens",
 	"media_synopsis_include_captions":  "media.synopsis.include_captions",
+	// media.faces (SPEC §8.14.1): the snapshot writer's flat spellings.
+	"media_faces_engine":                   "media.faces.engine",
+	"media_faces_base_url":                 "media.faces.base_url",
+	"media_faces_image_height":             "media.faces.image_height",
+	"media_faces_min_score":                "media.faces.min_score",
+	"media_faces_min_face_px":              "media.faces.min_face_px",
+	"media_faces_max_faces_per_frame":      "media.faces.max_faces_per_frame",
+	"media_faces_timeout":                  "media.faces.timeout",
+	"media_faces_timeout_per_media_second": "media.faces.timeout_per_media_second",
 }
 
 // canonicalizeConfigKey lower-cases and trims key and maps it through
@@ -4673,7 +4724,7 @@ func isMapSectionKey(key string) bool {
 		return true
 	case "source", "source.s3":
 		return true
-	case "media", "media.variants", "media.translate", "media.clip", "media.stt", "media.diarize", "media.batch", "media.shots", "media.captions", "media.onscreen_text", "media.synopsis":
+	case "media", "media.variants", "media.translate", "media.clip", "media.stt", "media.diarize", "media.batch", "media.shots", "media.captions", "media.onscreen_text", "media.synopsis", "media.faces":
 		return true
 	case "media.subtitles", "media.subtitles.ttml", "media.subtitles.smil", "media.subtitles.emit":
 		return true
@@ -4855,6 +4906,9 @@ var intFileScalarTargets = map[string]func(*fileConfig) **int{
 	"media.synopsis.max_output_tokens": func(c *fileConfig) **int {
 		return &c.SynopsisMaxOutputTokens
 	},
+	"media.faces.image_height":        func(c *fileConfig) **int { return &c.FacesImageHeight },
+	"media.faces.min_face_px":         func(c *fileConfig) **int { return &c.FacesMinFacePX },
+	"media.faces.max_faces_per_frame": func(c *fileConfig) **int { return &c.FacesMaxFacesPerFrame },
 }
 
 func setIntFileScalar(cfg *fileConfig, key, value string) error {
@@ -4921,7 +4975,8 @@ func setFloatFileScalar(cfg *fileConfig, key, value string) error {
 	case "media.shots.threshold", "media.shots.min_shot_s",
 		"media.shots.timeout_per_media_second", "media.shots.max_keyframe_gap_s",
 		"media.onscreen_text.interval_s", "media.onscreen_text.min_score",
-		"media.onscreen_text.persistent_share", "media.onscreen_text.timeout_per_media_second":
+		"media.onscreen_text.persistent_share", "media.onscreen_text.timeout_per_media_second",
+		"media.faces.min_score", "media.faces.timeout_per_media_second":
 		target = shotsFloatTarget(cfg, key)
 	default:
 		return nil
@@ -4937,8 +4992,8 @@ func setFloatFileScalar(cfg *fileConfig, key, value string) error {
 	return nil
 }
 
-// shotsFloatTarget selects the media.shots and media.onscreen_text float
-// field for key (SPEC §8.10.1, §8.12.1).
+// shotsFloatTarget selects the media.shots, media.onscreen_text and
+// media.faces float field for key (SPEC §8.10.1, §8.12.1, §8.14.1).
 func shotsFloatTarget(cfg *fileConfig, key string) **float64 {
 	return map[string]**float64{
 		"media.shots.threshold":                &cfg.ShotsThreshold,
@@ -4950,6 +5005,9 @@ func shotsFloatTarget(cfg *fileConfig, key string) **float64 {
 		"media.onscreen_text.min_score":                &cfg.OnscreenTextMinScore,
 		"media.onscreen_text.persistent_share":         &cfg.OnscreenTextPersistentShare,
 		"media.onscreen_text.timeout_per_media_second": &cfg.OnscreenTextTimeoutPerMediaSecond,
+
+		"media.faces.min_score":                &cfg.FacesMinScore,
+		"media.faces.timeout_per_media_second": &cfg.FacesTimeoutPerMediaSecond,
 	}[key]
 }
 
@@ -4971,10 +5029,11 @@ func setDurationFileScalar(cfg *fileConfig, key, value string) error {
 		target = &cfg.RetrievalRecencyHalfLife
 	case "recognize.timeout":
 		target = &cfg.RecognizeTimeout
-	case "media.shots.timeout", "media.onscreen_text.timeout":
+	case "media.shots.timeout", "media.onscreen_text.timeout", "media.faces.timeout":
 		target = map[string]**time.Duration{
 			"media.shots.timeout":         &cfg.ShotsTimeout,
 			"media.onscreen_text.timeout": &cfg.OnscreenTextTimeout,
+			"media.faces.timeout":         &cfg.FacesTimeout,
 		}[key]
 	case "media.stt.route_retry_after":
 		target = &cfg.MediaSTTRouteRetryAfter
@@ -5023,6 +5082,10 @@ func setShotsStringFileScalar(cfg *fileConfig, key, value string) {
 		cfg.SynopsisPrompt = strPtr(value)
 	case "media.synopsis.final_prompt":
 		cfg.SynopsisFinalPrompt = strPtr(value)
+	case "media.faces.engine":
+		cfg.FacesEngine = strPtr(value)
+	case "media.faces.base_url":
+		cfg.FacesBaseURL = strPtr(value)
 	}
 }
 
@@ -5608,6 +5671,14 @@ func marshalConfigYAML(cfg persistedConfig) ([]byte, error) {
 	writeScalar("media_onscreen_text_timeout", cfg.OnscreenTextTimeout.String())
 	writeScalar("media_onscreen_text_timeout_per_media_second", strconv.FormatFloat(cfg.OnscreenTextTimeoutPerMediaSecond, 'f', -1, 64))
 	writeSynopsisKeys(cfg, writeScalar, writeBool, writeInt)
+	writeScalar("media_faces_engine", cfg.FacesEngine)
+	writeScalar("media_faces_base_url", persistableShotsBaseURL(cfg.FacesBaseURL))
+	writeInt("media_faces_image_height", cfg.FacesImageHeight)
+	writeScalar("media_faces_min_score", strconv.FormatFloat(cfg.FacesMinScore, 'f', -1, 64))
+	writeInt("media_faces_min_face_px", cfg.FacesMinFacePX)
+	writeInt("media_faces_max_faces_per_frame", cfg.FacesMaxFacesPerFrame)
+	writeScalar("media_faces_timeout", cfg.FacesTimeout.String())
+	writeScalar("media_faces_timeout_per_media_second", strconv.FormatFloat(cfg.FacesTimeoutPerMediaSecond, 'f', -1, 64))
 	writeScalar("stt_mistral_model", cfg.STTMistralModel)
 	writeScalar("stt_elevenlabs_model", cfg.STTElevenLabsModel)
 	writeScalar("stt_elevenlabs_language_code", cfg.STTElevenLabsLanguageCode)
@@ -6449,6 +6520,8 @@ func (c *Config) Validate() error {
 		c.validateOnscreenText,
 		c.validateOnscreenTextNumbers,
 		c.validateSynopsis,
+		c.validateFaces,
+		c.validateFacesNumbers,
 		c.validateMediaTranslate,
 		c.validateAnnotationsNameFolds,
 		c.validateMediaSubtitles,

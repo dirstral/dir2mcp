@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -48,25 +46,6 @@ func Endpoint(baseURL string) string {
 	return u.JoinPath("ocr").String()
 }
 
-// transportError reports a failed request with no URL text. A *url.Error
-// repeats the request URL, and its cause can repeat a Location header; a
-// base_url or a Location can carry a token. Only the classifications that an
-// operator needs stay: cancellation, an expired bound, and a network error
-// (its text names the operation and the address, never a query).
-func transportError(err error) error {
-	switch {
-	case errors.Is(err, context.Canceled):
-		return fmt.Errorf("onscreen_text: backend request cancelled: %w", context.Canceled)
-	case errors.Is(err, context.DeadlineExceeded):
-		return fmt.Errorf("onscreen_text: backend request timed out: %w", context.DeadlineExceeded)
-	}
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
-		return fmt.Errorf("onscreen_text: backend request: %s: %s", opErr.Op, opErr.Err)
-	}
-	return errors.New("onscreen_text: backend request failed in transport")
-}
-
 // Response is one successful response: the engine identity and the body as
 // the backend returned it. The body is stored as is, and the parse rules run
 // on it each time the representation is built.
@@ -101,7 +80,7 @@ func (c *Client) Read(ctx context.Context, absPath string, times []int, imageHei
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return Response{}, transportError(err)
+		return Response{}, protocol.BackendTransportError("onscreen_text", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
