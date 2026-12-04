@@ -81,7 +81,14 @@ func clampCitationTagSpans(answer string, citations []model.Citation) (string, i
 		}
 		tag, ok := parseCitationTagSpan(match)
 		if !ok {
-			return match
+			// A tag with no span names nothing unseen, but its provenance
+			// still counts (SPEC §9.3): a document shown only as a synopsis
+			// is cited as a generated synopsis, never as a plain tag.
+			rewritten, changed := labelBareSynopsisTag(match, p, shown)
+			if changed {
+				clamped++
+			}
+			return rewritten
 		}
 		shown, sameProvenance := narrowByProvenance(match, shown)
 		block, inside := resolveTagToBlock(tag, shown)
@@ -100,6 +107,36 @@ func clampCitationTagSpans(answer string, citations []model.Citation) (string, i
 		return lead + FormatHitCitation(block.citation.RelPath, block.citation.RepType, clampedSpan(tag, block))
 	})
 	return out, clamped
+}
+
+// labelBareSynopsisTag gives a bare tag ([path], with no span and no label)
+// the synopsis label when no shown block of its document is plain and a shown
+// block is a synopsis: [news.mp4] becomes [news.mp4 › generated synopsis].
+// A bare tag stays as written when a plain block of the document was shown,
+// when it already has a label, or when it has a span suffix that does not
+// parse. changed reports a rewrite.
+func labelBareSynopsisTag(match, tagPath string, shown []shownBlock) (string, bool) {
+	open := strings.IndexByte(match, '[')
+	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(match[open+1:]), "]"))
+	if inner != tagPath {
+		return match, false
+	}
+	var synopsisBlock *shownBlock
+	for i := range shown {
+		switch provenanceOf(shown[i].citation.RepType) {
+		case blockProvenancePlain:
+			return match, false
+		case blockProvenanceSynopsis:
+			if synopsisBlock == nil {
+				synopsisBlock = &shown[i]
+			}
+		}
+	}
+	if synopsisBlock == nil {
+		return match, false
+	}
+	// inlineCitationRe absorbs one leading whitespace character; keep it.
+	return match[:open] + FormatHitCitation(synopsisBlock.citation.RelPath, editorial.SynopsisRepType, model.Span{}), true
 }
 
 // narrowByProvenance keeps the shown blocks whose provenance the tag names. A

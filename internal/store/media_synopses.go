@@ -56,20 +56,28 @@ func (s *SQLiteStore) SynopsisAnswers(ctx context.Context, docID int64, contentH
 // PutSynopsisAnswer stores one answer. An answer under the same key is
 // replaced. The write is one statement guarded by the active-document check,
 // so a document that a delete tombstoned during the request gets no answer
-// back.
-func (s *SQLiteStore) PutSynopsisAnswer(ctx context.Context, a SynopsisAnswer) error {
+// back. written is false when the guard stopped the write: then no row was
+// stored.
+func (s *SQLiteStore) PutSynopsisAnswer(ctx context.Context, a SynopsisAnswer) (written bool, err error) {
 	db, err := s.ensureDB(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer s.ReleaseDB()
-	_, err = db.ExecContext(ctx, `
+	res, err := db.ExecContext(ctx, `
 		INSERT INTO media_synopses (doc_id, content_hash, identity_hash, input_hash, request_index, parts, answer, created_unix)
 		SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM documents WHERE doc_id = ? AND deleted = 0)
 		ON CONFLICT(doc_id, content_hash, identity_hash, input_hash, request_index) DO UPDATE SET
 		  parts = excluded.parts, answer = excluded.answer, created_unix = excluded.created_unix`,
 		a.DocID, a.ContentHash, a.IdentityHash, a.InputHash, a.RequestIndex, a.Parts, a.Answer, a.CreatedUnix, a.DocID)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // DeleteUnusedSynopsisAnswers deletes the stored answers of a document under
@@ -90,6 +98,43 @@ func (s *SQLiteStore) DeleteUnusedSynopsisAnswers(ctx context.Context, docID int
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// RetireRepresentationIfUnchanged soft-deletes one active representation and
+// its chunks, but only when its meta_json is still metaJSON: the state that a
+// caller examined. The check is in the UPDATE statement, so a scan that
+// rewrote the representation between the read and this call keeps its newer
+// representation. retired is false when the representation is not active or
+// has another meta_json.
+func (s *SQLiteStore) RetireRepresentationIfUnchanged(ctx context.Context, repID int64, metaJSON string) (retired bool, err error) {
+	db, err := s.ensureDB(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer s.ReleaseDB()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE representations SET deleted = 1
+		 WHERE rep_id = ? AND deleted = 0 AND COALESCE(meta_json, '') = ?`,
+		repID, metaJSON)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE chunks SET deleted = 1 WHERE rep_id = ?`, repID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SynopsisDocument is one active, ok audio or video document: what the

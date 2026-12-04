@@ -71,45 +71,51 @@ func ParseAnswer(answer string) Parsed {
 // answerObject finds the JSON object of a trimmed answer (SPEC §8.13.4 rule
 // 2): the whole answer, else the text from its first `{` to its last `}`.
 func answerObject(s string) (map[string]any, bool) {
-	obj, ok := decodeObject(s)
+	text, ok := answerObjectText(s)
 	if !ok {
-		first, last := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}')
-		if first >= 0 && last > first {
-			obj, ok = decodeObject(s[first : last+1])
+		return nil, false
+	}
+	return decodeObject(text)
+}
+
+// answerObjectText returns the text of the JSON object that answerObject
+// decodes.
+func answerObjectText(s string) (string, bool) {
+	if _, ok := decodeObject(s); ok {
+		return s, true
+	}
+	first, last := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}')
+	if first >= 0 && last > first {
+		if _, ok := decodeObject(s[first : last+1]); ok {
+			return s[first : last+1], true
 		}
 	}
-	return obj, ok
+	return "", false
 }
 
 // DecodedStrings returns every string of the JSON object of an answer, the
 // object that ParseAnswer reads: each key and each string value at any depth,
-// also in members the parser ignores, with the JSON escapes decoded. An
-// answer with no JSON object gives none. The secret screen (SPEC §8.13.6)
-// checks each of them, because an escape can hide a secret from the answer
-// as written.
+// with the JSON escapes decoded. It reads the JSON tokens, not the decoded
+// map, so it also returns the members that a later member of the same name
+// overwrites, and the members that the parser ignores. An answer with no
+// JSON object gives none. The secret screen (SPEC §8.13.6) checks each of
+// them, because an escape can hide a secret from the answer as written.
 func DecodedStrings(answer string) []string {
-	obj, ok := answerObject(strings.TrimSpace(answer))
+	text, ok := answerObjectText(strings.TrimSpace(answer))
 	if !ok {
 		return nil
 	}
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
 	var out []string
-	collectStrings(obj, &out)
-	return out
-}
-
-// collectStrings appends the keys and string values of a decoded JSON value.
-func collectStrings(value any, out *[]string) {
-	switch v := value.(type) {
-	case string:
-		*out = append(*out, v)
-	case map[string]any:
-		for key, item := range v {
-			*out = append(*out, key)
-			collectStrings(item, out)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			// The text decoded as one object, so the only end is io.EOF.
+			return out
 		}
-	case []any:
-		for _, item := range v {
-			collectStrings(item, out)
+		if str, isString := tok.(string); isString {
+			out = append(out, str)
 		}
 	}
 }

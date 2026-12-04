@@ -45,6 +45,13 @@ func (c *Config) validateSynopsis() error {
 		return fmt.Errorf("CONFIG_INVALID: media.synopsis.max_output_tokens must be at least %d, got %d", MinSynopsisMaxOutputTokens, c.SynopsisMaxOutputTokens)
 	}
 	r := c.Providers()
+	// With model.synopsis.provider unset, the binding is the chat binding.
+	// While the step is off, that binding is not checked here: a chat binding
+	// that does not resolve is not a synopsis error. A set provider gets the
+	// static check also while the step is off.
+	if !c.SynopsisEnabled && !r.synopsisProviderSet() {
+		return nil
+	}
 	_, ok, err := r.ResolveSynopsis()
 	if err != nil {
 		return err
@@ -118,6 +125,11 @@ func (r ProviderResolution) synopsisModel(p provider.Profile) (provider.Profile,
 			Reason: "no synopsis model is known: set model.synopsis.model or the profile's chat_model"}
 	}
 	return p, nil
+}
+
+// synopsisProviderSet reports whether model.synopsis.provider is set.
+func (r ProviderResolution) synopsisProviderSet() bool {
+	return strings.TrimSpace(r.doc.Model.Synopsis.Provider) != ""
 }
 
 // SynopsisNoChatProvider reports whether the synopsis binding has no profile

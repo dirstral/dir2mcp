@@ -116,6 +116,11 @@ func TestMediaSynopsis0108_ValidConfigurations(t *testing.T) {
 		{"enabled with a chat binding that has no credential",
 			"model:\n  chat:\n    provider: gemini\nmedia:\n  synopsis:\n    enabled: true\n"},
 		{"disabled needs no provider", "media:\n  synopsis:\n    enabled: false\n"},
+		// With model.synopsis.provider unset, the synopsis binding is the
+		// chat binding. While the step is off, a chat binding that names a
+		// missing profile is not a synopsis error.
+		{"disabled with a chat binding to a missing profile",
+			"model:\n  chat:\n    provider: no-such-profile\nmedia:\n  synopsis:\n    enabled: false\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := captionsLoad(t, "version: 1\n"+tc.body); err != nil {

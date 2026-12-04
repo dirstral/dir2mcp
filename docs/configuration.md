@@ -1540,7 +1540,8 @@ media:
 - **Secrets.** Each answer passes `security.secret_patterns` before it is
   stored: the answer as written, and every key and string value of its JSON
   object with the JSON escapes decoded, also in members that the synopsis
-  does not use. A matching answer is stored empty and gives no synopsis text. The
+  does not use and in members that a later member of the same name
+  overwrites. A matching answer is stored empty and gives no synopsis text. The
   warning names the document and the request, never the match.
 - **Privacy.** A synopsis lists the people that a recording names, also
   private persons, and every client that can search the corpus can read it.

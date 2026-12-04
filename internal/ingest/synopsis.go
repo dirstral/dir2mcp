@@ -37,7 +37,7 @@ type synopsisStore interface {
 	ActiveRepresentationRef(ctx context.Context, docID int64, repType string) (repID int64, metaJSON string, found bool, err error)
 	RepresentationChunks(ctx context.Context, repID int64) ([]store.RepresentationChunk, error)
 	SynopsisAnswers(ctx context.Context, docID int64, contentHash, identityHash, inputHash string) ([]store.SynopsisAnswer, error)
-	PutSynopsisAnswer(ctx context.Context, a store.SynopsisAnswer) error
+	PutSynopsisAnswer(ctx context.Context, a store.SynopsisAnswer) (written bool, err error)
 	DeleteUnusedSynopsisAnswers(ctx context.Context, docID int64, contentHash, identityHash, inputHash string) (int64, error)
 	ActiveRepresentationState(ctx context.Context, docID int64, repType string) (repHash, metaJSON string, found bool, err error)
 	Shots(ctx context.Context, docID int64) ([]shots.Shot, error)
@@ -568,7 +568,7 @@ func (r *synopsisRun) request(ctx context.Context, plan *synopsisPlan, index int
 			plan.doc.RelPath, plan.requestLabel(index))
 		answer = ""
 	}
-	err = r.st.PutSynopsisAnswer(ctx, store.SynopsisAnswer{
+	written, err := r.st.PutSynopsisAnswer(ctx, store.SynopsisAnswer{
 		DocID: plan.doc.DocID, ContentHash: plan.doc.ContentHash, IdentityHash: r.idHash,
 		InputHash: plan.inputHash, RequestIndex: index, Parts: len(plan.parts),
 		Answer: answer, CreatedUnix: time.Now().Unix(),
@@ -577,6 +577,14 @@ func (r *synopsisRun) request(ctx context.Context, plan *synopsisPlan, index int
 		if ctx.Err() == nil {
 			r.recordFailure(plan, index, fmt.Errorf("store the answer: %w", err))
 		}
+		return false
+	}
+	if !written {
+		// A delete tombstoned the document during the request, so the store
+		// kept no answer. This is not a provider failure: the step stops the
+		// requests of this document and reports nothing.
+		r.svc.getLogger().Printf("synopsis of %s: the document was removed during the request (%s); no later request is sent",
+			plan.doc.RelPath, plan.requestLabel(index))
 		return false
 	}
 	plan.answers[index] = answer
@@ -905,10 +913,51 @@ func (s *Service) retireStaleSynopses(ctx context.Context) {
 		if row.ContentHash == "" || captionMetaContentHash(row.MetaJSON) == row.ContentHash {
 			continue
 		}
-		if err := s.retireSynopsis(ctx, row.RelPath, "its media changed"); err != nil && ctx.Err() == nil {
+		if err := s.retireExaminedSynopsis(ctx, row); err != nil && ctx.Err() == nil {
 			s.getLogger().Printf("warning: retire the synopsis of %s: %v", row.RelPath, err)
 		}
 	}
+}
+
+// examinedRetirer is the optional store capability that retires one
+// representation only while it is still the one a caller examined.
+type examinedRetirer interface {
+	RetireRepresentationIfUnchanged(ctx context.Context, repID int64, metaJSON string) (bool, error)
+}
+
+// retireExaminedSynopsis retires the stale synopsis representation that the
+// sweep listed, and only that one. The scan lock is shared, so another scan
+// can write a current synopsis for the same path after the list. That write
+// changes the meta_json, and the store then keeps it. The summaries derived
+// from the retired representation are retired with it (§8.6.7).
+func (s *Service) retireExaminedSynopsis(ctx context.Context, row store.ActiveRepresentationOfType) error {
+	retirer, ok := s.store.(examinedRetirer)
+	if !ok {
+		return nil
+	}
+	retired, err := retirer.RetireRepresentationIfUnchanged(ctx, row.RepID, row.MetaJSON)
+	if err != nil || !retired {
+		return err
+	}
+	s.getLogger().Printf("synopsis of %s retired: its media changed (SPEC §8.13.6)", row.RelPath)
+	lister, listOK := s.store.(activeRepresentationLister)
+	softDeleter, deleteOK := s.store.(representationRetirer)
+	if !listOK || !deleteOK {
+		return nil
+	}
+	reps, err := lister.ActiveRepresentations(ctx, row.RelPath)
+	if err != nil {
+		if isNotFoundError(err) {
+			return nil
+		}
+		return fmt.Errorf("list representations: %w", err)
+	}
+	if ids := summariesOfRepresentations(reps, []int64{row.RepID}); len(ids) > 0 {
+		if _, err := softDeleter.SoftDeleteRepresentations(ctx, row.RelPath, ids); err != nil {
+			return fmt.Errorf("retire the summaries of the synopsis: %w", err)
+		}
+	}
+	return nil
 }
 
 // retireSynopsis soft-deletes the active synopsis representation of a
