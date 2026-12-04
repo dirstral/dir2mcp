@@ -120,6 +120,32 @@ A citation of an editorial hit names the source and the score, for example
 `[news.mp4@t=00:04-01:12 › editor annotation (example-catalogue, match 1.25)]`
 or `[news.mp4 › editor annotation (example-catalogue)]` without a score.
 
+### Synopsis hits in results
+
+A media synopsis ([`media.synopsis`](configuration.md#media-synopsis-mediasynopsis),
+SPEC §8.13) is its own hit with `rep_type: synopsis`. A text model wrote it
+from the transcript, so it is model output: not words spoken in the media and
+not an editor's record. It has the shape of an editorial record, and its span
+carries:
+
+| Field | Meaning |
+|---|---|
+| `event` | `appears` (a person), `segment` (a story with its start time) or `description` (the header, the topics and the description) |
+| `entities` | on a person hit, the normalized person id, as for an editorial hit |
+| `attributes` | on a person hit, `display_name`, `role` when the model gave one and `main` (`true` or `false`) when it gave one |
+| `derivation` | always `generated`, also on the `document` span of a description hit |
+
+A synopsis hit has no `sources`, so the `sources` filter never selects it. The
+`entities`, `events` and `attributes` filters select it as they select an
+editorial hit: an `entities` filter that finds a person in an editorial record
+finds the same person in a synopsis. To tell a synopsis from an editorial
+record, check `rep_type` or `derivation`.
+
+A citation of a synopsis hit says so, for example
+`[news.mp4@t=04:10-09:30 › generated synopsis]` or
+`[news.mp4 › generated synopsis]`. A client must not show it as a transcript
+quote or as an editor annotation.
+
 ### Inline citation tags in an answer
 
 An `ask` answer cites inline with the bracketed tag of the context block the

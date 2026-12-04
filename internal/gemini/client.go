@@ -431,6 +431,11 @@ type generateRequest struct {
 	// an endpoint that refuses the parameter by name gets one retry without it,
 	// remembered for the client's life (temperatureRefused).
 	Temperature *float64 `json:"temperature,omitempty"`
+	// MaxTokens is the largest answer of this call (the max_tokens of the
+	// OpenAI-compatible endpoint, which Gemini maps to maxOutputTokens). It is
+	// set only by GenerateWithMaxTokens; Generate leaves it out, so the
+	// endpoint uses its own default.
+	MaxTokens int `json:"max_tokens,omitempty"`
 }
 
 type generateResponse struct {
@@ -442,8 +447,19 @@ type generateResponse struct {
 	Usage usage.OpenAIUsage `json:"usage"`
 }
 
-// Generate implements model.Generator via {base}/chat/completions.
+// Generate implements model.Generator via {base}/chat/completions. It sends
+// no answer limit: the endpoint uses its own default.
 func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
+	return c.GenerateWithMaxTokens(ctx, prompt, 0)
+}
+
+// GenerateWithMaxTokens implements model.BoundedGenerator: it is Generate
+// with max_tokens set to maxTokens for this call. A maxTokens <= 0 sends no
+// limit, as Generate does.
+func (c *Client) GenerateWithMaxTokens(ctx context.Context, prompt string, maxTokens int) (string, error) {
+	if maxTokens < 0 {
+		maxTokens = 0
+	}
 	if strings.TrimSpace(c.APIKey) == "" {
 		return "", &model.ProviderError{Code: "GEMINI_AUTH", Message: "missing Gemini API key", Retryable: false}
 	}
@@ -471,14 +487,14 @@ func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
 				return "", err
 			}
 		}
-		text, err := c.generateOnce(ctx, chatModel, prompt, timeout)
+		text, err := c.generateOnce(ctx, chatModel, prompt, maxTokens, timeout)
 		if providerhttp.RefusesParam(err, "temperature") {
 			// Decided on THIS request's error, not on the flag: a concurrent
 			// worker may have recorded the refusal while this request was in
 			// flight, and this request still carried the parameter. The retry
 			// reads the flag when it builds its body.
 			c.temperatureRefused.Record(chatModel)
-			text, err = c.generateOnce(ctx, chatModel, prompt, timeout)
+			text, err = c.generateOnce(ctx, chatModel, prompt, maxTokens, timeout)
 		}
 		if err == nil {
 			return text, nil
@@ -492,10 +508,11 @@ func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
 	return "", lastErr
 }
 
-func (c *Client) generateOnce(ctx context.Context, chatModel, prompt string, timeout time.Duration) (string, error) {
+func (c *Client) generateOnce(ctx context.Context, chatModel, prompt string, maxTokens int, timeout time.Duration) (string, error) {
 	req := generateRequest{
-		Model:    chatModel,
-		Messages: []generateMessage{{Role: "user", Content: prompt}},
+		Model:     chatModel,
+		Messages:  []generateMessage{{Role: "user", Content: prompt}},
+		MaxTokens: maxTokens,
 	}
 	if !c.temperatureRefused.Refused(chatModel) {
 		zero := 0.0

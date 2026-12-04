@@ -654,8 +654,9 @@ type Filter struct {
 	Sources []string
 	// EditorialEntities is Entities after the editorial person id
 	// normalization with the configured name folds (SPEC §7.11.4, §9.9). It is
-	// compared with the entity ids of an `editorial` hit only; a recognition
-	// hit keeps the literal Entities comparison. Nil means "Entities
+	// compared with the entity ids of an `editorial` hit and of a synopsis hit
+	// (SPEC §8.13.6) only; a recognition hit keeps the literal Entities
+	// comparison. Nil means "Entities
 	// normalized with no fold".
 	EditorialEntities []string
 }
@@ -738,10 +739,11 @@ func (f Filter) matchesMetadata(p IndexPayload) bool {
 }
 
 // MatchesAnnotationFor is MatchesAnnotation for a hit of the given rep_type.
-// On an `editorial` hit the requested entity ids are compared after the person
-// id normalization (SPEC §9.9); on any other hit they stay literal.
+// On an `editorial` hit and on a synopsis hit (SPEC §8.13.6) the requested
+// entity ids are compared after the person id normalization (SPEC §9.9); on
+// any other hit they stay literal.
 func (f Filter) MatchesAnnotationFor(repType string, span Span) bool {
-	if len(f.Entities) > 0 && editorial.IsRepType(strings.TrimSpace(repType)) {
+	if len(f.Entities) > 0 && editorial.UsesPersonIDs(repType) {
 		g := f
 		g.Entities = f.EditorialEntities
 		if g.Entities == nil {

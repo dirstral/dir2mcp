@@ -259,6 +259,27 @@ func Generator(p provider.Profile) (model.Generator, error) {
 	}
 }
 
+// EffectiveChatModel returns the chat model that a Generator built from p
+// uses: the profile's chat_model, else the client default of its kind. A
+// derived representation records this model, so a change of the client
+// default is a change of identity.
+func EffectiveChatModel(p provider.Profile) string {
+	if m := strings.TrimSpace(p.ChatModel); m != "" {
+		return m
+	}
+	switch p.Kind {
+	case provider.KindOpenAI:
+		return openai.DefaultChatModel
+	case provider.KindGemini:
+		return gemini.DefaultChatModel
+	case provider.KindCohere:
+		return cohere.DefaultChatModel
+	case provider.KindAnthropic:
+		return anthropic.DefaultChatModel
+	}
+	return ""
+}
+
 // Vision builds a model.VisionGenerator for image input (SPEC §8.1.10): kinds
 // openai (endpoint- and model-dependent), anthropic and gemini. The profile must
 // carry a vision model; config validation already rejects a vision binding with

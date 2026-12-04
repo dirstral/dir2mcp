@@ -4250,8 +4250,9 @@ func renderSearchHitsText(hits []model.SearchHit, noun string) string {
 		if t := strings.TrimSpace(h.Title); t != "" {
 			loc = fmt.Sprintf("%s (%s)", t, h.RelPath)
 		}
-		// An editorial hit is an editor annotation from its source, never words
-		// spoken in the media (SPEC 9.3), so the text block says so.
+		// An editorial hit is an editor annotation from its source, and a
+		// synopsis hit is a generated summary; neither is words spoken in the
+		// media (SPEC 9.3), so the text block says so.
 		if label := editorialHitLabel(h); label != "" {
 			loc += " › " + label
 		}
@@ -4264,10 +4265,14 @@ func renderSearchHitsText(hits []model.SearchHit, noun string) string {
 	return b.String()
 }
 
-// editorialHitLabel renders the SPEC 9.3 editor annotation label of an
-// editorial hit, "editor annotation (<source>, match <score>)", or "" for any
-// other hit. The match part is left out when the span has no match_score.
+// editorialHitLabel renders the SPEC 9.3 label of an editorial hit, "editor
+// annotation (<source>, match <score>)", or of a synopsis hit, "generated
+// synopsis", or "" for any other hit. The match part is left out when the
+// span has no match_score.
 func editorialHitLabel(h model.SearchHit) string {
+	if editorial.IsSynopsisRepType(h.RepType) {
+		return editorial.SynopsisCitationLabel
+	}
 	if !editorial.IsRepType(strings.TrimSpace(h.RepType)) {
 		return ""
 	}
@@ -4460,22 +4465,31 @@ func spanDefinitionSchema() map[string]interface{} {
 					"entities": map[string]interface{}{
 						"type":        "array",
 						"items":       map[string]interface{}{"type": "string"},
-						"description": "Optional (SPEC 7.11): entity ids of a whole-document annotation, for example the normalized person id of an editorial annotation on a document with no known duration.",
+						"description": "Optional (SPEC 7.11): entity ids of a whole-document annotation, for example the normalized person id of an editorial or synopsis (SPEC 8.13.6) annotation on a document with no known duration.",
 					},
 					"attributes": map[string]interface{}{
 						"type":                 "object",
 						"additionalProperties": map[string]interface{}{"type": "string"},
 						"propertyNames":        map[string]interface{}{"not": map[string]interface{}{"pattern": "^dir2mcp:"}},
-						"description":          "Optional (SPEC 7.11, 9.10): key/value attributes of a whole-document annotation, for example the match provenance of an editorial annotation.",
+						"description":          "Optional (SPEC 7.11, 9.10): key/value attributes of a whole-document annotation, for example the match provenance of an editorial annotation or the display_name, role and main of a synopsis person annotation (SPEC 8.13.6).",
 					},
 					"event": map[string]interface{}{
 						"type":        "string",
 						"description": "Optional (SPEC 7.11): the event token of a whole-document annotation, for example appears or description.",
 					},
+					// SPEC 8.13.6 (spec 0.108.0): a synopsis description chunk
+					// is model output, so its document span carries derivation
+					// generated. Declared because this branch is
+					// additionalProperties:false.
+					"derivation": map[string]interface{}{
+						"type":        "string",
+						"enum":        []string{"observed", "generated"},
+						"description": "Optional (df-005, SPEC 8.13.6): whether this whole-document annotation records something observed or something a model generated. Absent means observed. generated on a synopsis chunk. A client MUST NOT present a generated span as a record of what happened.",
+					},
 					"sources": map[string]interface{}{
 						"type":        "array",
 						"items":       map[string]interface{}{"type": "string"},
-						"description": "Optional (SPEC 7.11): the sources of a whole-document annotation, for example [<import source name>] on an editorial annotation.",
+						"description": "Optional (SPEC 7.11): the sources of a whole-document annotation, for example [<import source name>] on an editorial annotation. Never present on a synopsis annotation (SPEC 8.13.6).",
 					},
 				},
 				"required": []string{"kind"},
@@ -4554,7 +4568,7 @@ func searchInputSchema(defaultK int) map[string]interface{} {
 			"entities": map[string]interface{}{
 				"type":        "array",
 				"items":       map[string]interface{}{"type": "string"},
-				"description": "Optional (design 0004 §7): restrict hits to recognition annotations referencing ANY of these entity ids (logical OR), matched literally; against an editorial hit (SPEC 7.11) a value is compared after the person id normalization. Combine with `events` to select a role: an annotation names every participant, so the id alone cannot say which one acted. Only annotation-derived hits carry entities; an id absent from the corpus returns an empty result, not an error.",
+				"description": "Optional (design 0004 §7): restrict hits to recognition annotations referencing ANY of these entity ids (logical OR), matched literally; against an editorial (SPEC 7.11) or synopsis (SPEC 8.13) hit a value is compared after the person id normalization. Combine with `events` to select a role: an annotation names every participant, so the id alone cannot say which one acted. Only annotation-derived hits carry entities; an id absent from the corpus returns an empty result, not an error.",
 			},
 			"events": map[string]interface{}{
 				"type":        "array",
@@ -4564,12 +4578,12 @@ func searchInputSchema(defaultK int) map[string]interface{} {
 			"attributes": map[string]interface{}{
 				"type":                 "object",
 				"additionalProperties": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
-				"description":          "Optional (SPEC 9.10): restrict hits to annotation-derived ones whose attributes match. Each key maps to an array of acceptable values: OR within a key, AND across keys and against every other filter, literal string equality, no vocabulary defined. Absent, {}, or a key with [] disables that constraint.",
+				"description":          "Optional (SPEC 9.10): restrict hits to annotation-derived ones (recognition, editorial or synopsis) whose attributes match. Each key maps to an array of acceptable values: OR within a key, AND across keys and against every other filter, literal string equality, no vocabulary defined. Absent, {}, or a key with [] disables that constraint.",
 			},
 			"sources": map[string]interface{}{
 				"type":        "array",
 				"items":       map[string]interface{}{"type": "string"},
-				"description": "Optional (SPEC 9.11): restrict hits to annotation-derived ones (recognition or editorial) whose span sources contain ANY of these values, matched literally and case-sensitively. OR within the field, AND against every other filter. Use it to select or isolate an imported editorial source. Absent or empty disables the filter.",
+				"description": "Optional (SPEC 9.11): restrict hits to annotation-derived ones (recognition or editorial) whose span sources contain ANY of these values, matched literally and case-sensitively. OR within the field, AND against every other filter. Use it to select or isolate an imported editorial source. A synopsis hit (SPEC 8.13) carries no sources and never matches. Absent or empty disables the filter.",
 			},
 			"date_from": map[string]interface{}{
 				"type":        "string",
@@ -4700,7 +4714,7 @@ func askInputSchema(defaultK int) map[string]interface{} {
 			"entities": map[string]interface{}{
 				"type":        "array",
 				"items":       map[string]interface{}{"type": "string"},
-				"description": "Optional (design 0004 §7): restrict retrieved contexts to recognition annotations referencing ANY of these entity ids (logical OR), matched literally; against an editorial hit (SPEC 7.11) a value is compared after the person id normalization. Combine with `events` to select a role: an annotation names every participant, so the id alone cannot say which one acted. Only annotation-derived hits carry entities; an id absent from the corpus returns an empty result, not an error.",
+				"description": "Optional (design 0004 §7): restrict retrieved contexts to recognition annotations referencing ANY of these entity ids (logical OR), matched literally; against an editorial (SPEC 7.11) or synopsis (SPEC 8.13) hit a value is compared after the person id normalization. Combine with `events` to select a role: an annotation names every participant, so the id alone cannot say which one acted. Only annotation-derived hits carry entities; an id absent from the corpus returns an empty result, not an error.",
 			},
 			"events": map[string]interface{}{
 				"type":        "array",
@@ -4710,12 +4724,12 @@ func askInputSchema(defaultK int) map[string]interface{} {
 			"attributes": map[string]interface{}{
 				"type":                 "object",
 				"additionalProperties": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
-				"description":          "Optional (SPEC 9.10): restrict hits to annotation-derived ones whose attributes match. Each key maps to an array of acceptable values: OR within a key, AND across keys and against every other filter, literal string equality, no vocabulary defined. Absent, {}, or a key with [] disables that constraint.",
+				"description":          "Optional (SPEC 9.10): restrict hits to annotation-derived ones (recognition, editorial or synopsis) whose attributes match. Each key maps to an array of acceptable values: OR within a key, AND across keys and against every other filter, literal string equality, no vocabulary defined. Absent, {}, or a key with [] disables that constraint.",
 			},
 			"sources": map[string]interface{}{
 				"type":        "array",
 				"items":       map[string]interface{}{"type": "string"},
-				"description": "Optional (SPEC 9.11): restrict retrieved contexts to annotation-derived ones (recognition or editorial) whose span sources contain ANY of these values, matched literally and case-sensitively. OR within the field, AND against every other filter. Use it to select or isolate an imported editorial source. Absent or empty disables the filter.",
+				"description": "Optional (SPEC 9.11): restrict retrieved contexts to annotation-derived ones (recognition or editorial) whose span sources contain ANY of these values, matched literally and case-sensitively. OR within the field, AND against every other filter. Use it to select or isolate an imported editorial source. A synopsis hit (SPEC 8.13) carries no sources and never matches. Absent or empty disables the filter.",
 			},
 			"date_from": map[string]interface{}{
 				"type":        "string",

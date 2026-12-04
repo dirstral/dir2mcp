@@ -38,6 +38,29 @@ func IsRepType(repType string) bool {
 	return repType == RepType || strings.HasPrefix(repType, RepType+"@")
 }
 
+// SynopsisRepType is the rep_type of a media synopsis (SPEC §5.2, §8.13): a
+// record in the editorial record shape that a text model wrote. It uses the
+// editorial mapping, but it is model output, not authored data.
+const SynopsisRepType = "synopsis"
+
+// IsSynopsisRepType reports whether a rep_type is the synopsis one.
+func IsSynopsisRepType(repType string) bool {
+	return strings.TrimSpace(repType) == SynopsisRepType
+}
+
+// UsesPersonIDs reports whether the entity ids of a hit of this rep_type are
+// person ids of the SPEC §7.11.4 normalization: an `editorial` hit and a
+// synopsis hit (SPEC §8.13.6, §9.9). A requested entity value is normalized
+// before it is compared with them.
+func UsesPersonIDs(repType string) bool {
+	repType = strings.TrimSpace(repType)
+	return IsRepType(repType) || repType == SynopsisRepType
+}
+
+// SynopsisCitationLabel is the SPEC §9.3 label of a synopsis hit. A citation
+// renders as the base form of the span, then " › " and this label.
+const SynopsisCitationLabel = "generated synopsis"
+
 func shortHash(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:8])

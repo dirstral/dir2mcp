@@ -87,6 +87,12 @@ type Service struct {
 	captionProfile provider.Profile
 	captionsMu     sync.Mutex
 	captionsDone   bool // the binding is resolved (also when the result is nil)
+	// synopsisGen is the binding of the media synopsis (SPEC §8.13),
+	// resolved once on the first synopsis pass; nil when it is off.
+	synopsisGen     model.Generator
+	synopsisProfile provider.Profile
+	synopsisMu      sync.Mutex
+	synopsisDone    bool // the binding is resolved (also when the result is nil)
 	// recognizeBackendPID is the managed backend child's pid (0 when dir2mcp
 	// did not launch one); recognizeHealthWait overrides the startup health
 	// deadline (tests).
@@ -2362,6 +2368,9 @@ func (s *Service) finishScan(ctx context.Context, existing, seen map[string]stru
 	// detection and captions, so a video whose shots were just detected is
 	// read in the same scan.
 	s.runOnscreenTextPassLogged(ctx, s.isFullReindex())
+	// The synopsis is its own step too (SPEC §8.13.2). It runs last, so it
+	// reads the shots, captions and on-screen text that this scan wrote.
+	s.runSynopsisPassLogged(ctx, s.isFullReindex())
 	s.commitOutputReconciliation(ctx)
 	return nil
 }
@@ -2974,6 +2983,8 @@ func (s *Service) processDocument(ctx context.Context, f DiscoveredFile, secretP
 	// The same rule holds for on-screen text, also while its engine is off
 	// (SPEC §8.12.6).
 	s.retireOnscreenTextOnMediaChange(ctx, doc)
+	// And for the synopsis, also while the step is off (SPEC §8.13.6).
+	s.retireSynopsisOnMediaChange(ctx, doc)
 
 	// Apply the #426 initial-status accounting. indexedPending tracks the ok case
 	// so it is credited only at each point below where no further rep work can
