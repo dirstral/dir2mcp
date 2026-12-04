@@ -24,11 +24,15 @@ jersey = ["ultralytics>=8.2", "pytesseract>=0.3", "Pillow>=10"]
 # ValueError for the calibrated model; qwen_vl.MIN_TRANSFORMERS is the runtime
 # half of the same floor, for a venv assembled without this extra.
 caption = ["torch>=2.4", "transformers>=4.57", "accelerate>=1.0", "Pillow>=10"]
-# Test runner + the schema-agreement contract test's validator. The tested
-# code is stdlib-only; the runner and jsonschema are external test tooling.
 # Served shot detection (SPEC 8.10.3, `serve --shots`). TransNetV2 runs on
 # torch, so like `caption` this extra is not part of `all`.
 shots = ["torch>=2.4", "transnetv2-pytorch>=1.0.5"]
+# Served face detection (SPEC 8.14, `serve --face-detector`). YuNet runs in
+# OpenCV's own DNN module: no torch and no onnxruntime. The 2023mar weights
+# need OpenCV 4.8 or later. The weights are not in the package (see README).
+face-detect = ["opencv-python-headless>=4.8"]
+# Test runner + the schema-agreement contract test's validator. The tested
+# code is stdlib-only; the runner and jsonschema are external test tooling.
 test = ["pytest>=8", "jsonschema>=4"]
 all = ["dirstral-annotator[ocr,face,jersey]"]
 
