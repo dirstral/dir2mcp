@@ -1493,9 +1493,11 @@ media:
 - **The input.** One line `[HH:MM:SS] <text>` for each transcript chunk, the
   on-screen text of each shot (`media.onscreen_text`, without the persistent
   text such as a logo) and, with `include_captions: true`, the shot captions.
-  The on-screen text is input only while the video has its shots. For a video
-  with one shot, the stored on-screen text response tells the persistent text
-  from the text of the shot.
+  The on-screen text is input only when it was read from the current content
+  of the video. The step reads it with the shots that built it, also when the
+  shots changed later and a refresh failed. For a video with one shot, the
+  stored on-screen text response tells the persistent text from the text of
+  the shot.
   A `Language:` line names the transcript language when it is known. The input
   holds no file name, path or duration.
 - **Parts.** An input longer than `max_input_chars` is split into parts in time
@@ -1503,8 +1505,9 @@ media:
   writes the header and the description from the merged stories, people and
   topics. A document in `n` parts costs `n + 1` requests.
 - **Answers.** Each request asks for one JSON object with `header`, `people`,
-  `topics`, `segments` and `description`. Items that do not have the expected
-  shape are dropped and counted in the representation's `items_dropped`; an
+  `topics`, `segments` and `description`. Items of any answer, the final
+  answer included, that do not have the expected shape are dropped and
+  counted in the representation's `items_dropped`; an
   answer with no JSON object counts as `unparsed`. Neither is a failure.
   Every request sets the largest answer to `max_output_tokens`, for each chat
   kind (`openai`, `anthropic`, `gemini` and `cohere`). A chat client that
@@ -1535,7 +1538,9 @@ media:
   retired, also while the step is off. With the step off, the stored answers
   and the existing synopses stay searchable.
 - **Secrets.** Each answer passes `security.secret_patterns` before it is
-  stored. A matching answer is stored empty and gives no synopsis text. The
+  stored: the answer as written, and every key and string value of its JSON
+  object with the JSON escapes decoded, also in members that the synopsis
+  does not use. A matching answer is stored empty and gives no synopsis text. The
   warning names the document and the request, never the match.
 - **Privacy.** A synopsis lists the people that a recording names, also
   private persons, and every client that can search the corpus can read it.

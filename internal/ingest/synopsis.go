@@ -314,7 +314,7 @@ func (r *synopsisRun) material(ctx context.Context, doc store.SynopsisDocument) 
 	if m.TranscriptLines() == 0 {
 		return nil, false, nil
 	}
-	if err := r.addOnscreen(ctx, doc.DocID, m); err != nil {
+	if err := r.addOnscreen(ctx, doc, m); err != nil {
 		return nil, false, err
 	}
 	if r.captions {
@@ -351,23 +351,16 @@ func (r *synopsisRun) sourceTranscript(ctx context.Context, docID int64) (*store
 }
 
 // addOnscreen adds the lines of the shot chunks of the active onscreen_text
-// representation (SPEC §8.13.3). The persistent chunk is not input. A video
-// with no current shots has no shot chunk to read: its on-screen text is not
-// input.
-func (r *synopsisRun) addOnscreen(ctx context.Context, docID int64, m *synopsis.Material) error {
-	chunks, metaJSON, err := r.activeChunks(ctx, docID, RepTypeOnscreenText)
+// representation (SPEC §8.13.3). The persistent chunk is not input. When the
+// step cannot tell the persistent chunk (onscreenPersistentChunk), the
+// on-screen text is not input.
+func (r *synopsisRun) addOnscreen(ctx context.Context, doc store.SynopsisDocument, m *synopsis.Material) error {
+	chunks, metaJSON, err := r.activeChunks(ctx, doc.DocID, RepTypeOnscreenText)
 	if err != nil || len(chunks) == 0 {
 		return err
 	}
-	list, err := r.st.Shots(ctx, docID)
-	if err != nil {
-		return fmt.Errorf("read shots: %w", err)
-	}
-	if len(list) == 0 {
-		return nil
-	}
-	persistent, err := r.persistentOnscreenChunk(ctx, docID, chunks, metaJSON, list)
-	if err != nil {
+	persistent, use, err := r.onscreenPersistentChunk(ctx, doc, chunks, metaJSON)
+	if err != nil || !use {
 		return err
 	}
 	for i, c := range chunks {
@@ -413,37 +406,12 @@ func (r *synopsisRun) activeChunks(ctx context.Context, docID int64, repType str
 	return chunks, metaJSON, nil
 }
 
-// persistentOnscreenChunk returns the index of the persistent chunk of an
-// onscreen_text representation, or -1 (SPEC §8.12.6). Shot chunks have the
-// span of their shot. The persistent chunk is last and has the span [0, D),
-// where D is the end of the last shot (§8.10.4). So a last chunk with another
-// span is a shot chunk. With two shots or more, no shot chunk can have the
-// span [0, D), so a last chunk with that span is the persistent one. With one
-// shot, the span cannot tell the two apart: two chunks are a shot chunk and
-// the persistent chunk, and one chunk is persistent only when its lines are
-// persistent texts of the stored response (onscreenChunkIsPersistent).
-func (r *synopsisRun) persistentOnscreenChunk(ctx context.Context, docID int64, chunks []store.RepresentationChunk, metaJSON string, list []shots.Shot) (int, error) {
-	n := len(chunks)
-	if n == 0 || len(list) == 0 {
-		return -1, nil
-	}
-	last := chunks[n-1]
-	if !last.HasTime || last.StartMS != 0 || last.EndMS != list[len(list)-1].EndMS {
-		return -1, nil
-	}
-	if len(list) >= 2 || n >= 2 {
-		return n - 1, nil
-	}
-	persistent, err := r.onscreenChunkIsPersistent(ctx, docID, last, metaJSON, list)
-	if err != nil || !persistent {
-		return -1, err
-	}
-	return n - 1, nil
-}
-
-// onscreenBuildMeta is the part of an onscreen_text meta_json that names the
-// build inputs of the representation (SPEC §5.2, §8.12.7).
+// onscreenBuildMeta is the part of an onscreen_text meta_json (SPEC §5.2,
+// §8.12.7) that tells how the representation was built.
 type onscreenBuildMeta struct {
+	ContentHash         string  `json:"content_hash"`
+	Shots               int     `json:"shots"`
+	Frames              int     `json:"frames"`
 	IntervalS           float64 `json:"interval_s"`
 	MinScore            float64 `json:"min_score"`
 	PersistentShare     float64 `json:"persistent_share"`
@@ -451,32 +419,88 @@ type onscreenBuildMeta struct {
 	ResponseCreatedUnix int64   `json:"response_created_unix"`
 }
 
-// onscreenChunkIsPersistent decides the one chunk of a video with one shot.
-// It reads the stored response again with the parameters that the
-// representation records (onscreen.Parse, then onscreen.PersistentTexts). The
-// chunk is persistent when each of its lines is a persistent text. A shot
-// chunk holds only texts that are not persistent, so one line decides, but
-// every line is checked. When the stored data cannot decide (the meta does not
-// decode, the shots or the stored response are not the ones the
-// representation was built from, or the response does not parse), the chunk
-// is read as a shot chunk.
-func (r *synopsisRun) onscreenChunkIsPersistent(ctx context.Context, docID int64, chunk store.RepresentationChunk, metaJSON string, list []shots.Shot) (bool, error) {
+// onscreenPersistentChunk returns the index of the persistent chunk of an
+// onscreen_text representation, or -1 (SPEC §8.12.6). use is false when the
+// on-screen text must not be input: the meta does not decode, the
+// representation was built from other content, or D is not known.
+//
+// Shot chunks have the span of their shot. The persistent chunk is last and
+// has the span [0, D), where D is the end of the last shot (§8.10.4). The
+// chunks are read with the shots that built the representation (its meta
+// `shots`), not with the current shots: when a refresh fails, the earlier
+// representation stays active, and the current shots can differ from the
+// ones it was built with.
+//
+//   - With 2 or more shots, D is the end of the media, which is the same for
+//     the same content: the end of the last current shot. No shot chunk can
+//     have the span [0, D), so a last chunk with that span is persistent.
+//   - With 1 shot, every chunk has the span [0, D). Two chunks are a shot
+//     chunk and the persistent chunk. One chunk is persistent only when its
+//     lines are persistent texts of the stored response that built the
+//     representation (onscreenChunkIsPersistent).
+func (r *synopsisRun) onscreenPersistentChunk(ctx context.Context, doc store.SynopsisDocument, chunks []store.RepresentationChunk, metaJSON string) (int, bool, error) {
 	var meta onscreenBuildMeta
-	if json.Unmarshal([]byte(metaJSON), &meta) != nil || meta.ShotsSHA256 != shotRangesSHA256(list) {
+	if json.Unmarshal([]byte(metaJSON), &meta) != nil || meta.ContentHash != doc.ContentHash || meta.Shots < 1 {
+		return -1, false, nil
+	}
+	n := len(chunks)
+	last := chunks[n-1]
+	if meta.Shots == 1 {
+		if n >= 2 {
+			return n - 1, true, nil
+		}
+		persistent, err := r.onscreenChunkIsPersistent(ctx, doc.DocID, last, meta)
+		if err != nil || !persistent {
+			return -1, err == nil, err
+		}
+		return n - 1, true, nil
+	}
+	list, err := r.st.Shots(ctx, doc.DocID)
+	if err != nil {
+		return -1, false, fmt.Errorf("read shots: %w", err)
+	}
+	if len(list) == 0 {
+		return -1, false, nil
+	}
+	if last.HasTime && last.StartMS == 0 && last.EndMS == list[len(list)-1].EndMS {
+		return n - 1, true, nil
+	}
+	return -1, true, nil
+}
+
+// onscreenChunkIsPersistent decides the one chunk of a representation that
+// one shot built. Its span [0, D) is that shot. The step reads the stored
+// response again with the parameters that the meta records (onscreen.Parse,
+// then onscreen.PersistentTexts). The chunk is persistent when each of its
+// lines is a persistent text. A shot chunk holds only texts that are not
+// persistent, so one line decides, but every line is checked. The stored
+// response must be the one that built the representation (the same
+// created_unix, the same content), and the one shot and the sample times
+// must agree with the meta. Otherwise the stored data cannot decide, and the
+// chunk is read as shot text.
+func (r *synopsisRun) onscreenChunkIsPersistent(ctx context.Context, docID int64, chunk store.RepresentationChunk, meta onscreenBuildMeta) (bool, error) {
+	if !chunk.HasTime || chunk.StartMS != 0 || chunk.EndMS <= 0 {
+		return false, nil
+	}
+	list := []shots.Shot{{Index: 0, StartMS: 0, EndMS: chunk.EndMS}}
+	if shotRangesSHA256(list) != meta.ShotsSHA256 {
 		return false, nil
 	}
 	row, found, err := r.st.OnscreenTextState(ctx, docID)
 	if err != nil {
 		return false, fmt.Errorf("read the stored on-screen text response: %w", err)
 	}
-	if !found || !row.HasResponse || row.CreatedUnix != meta.ResponseCreatedUnix {
+	if !found || !row.HasResponse || row.CreatedUnix != meta.ResponseCreatedUnix || row.ContentHash != meta.ContentHash {
+		return false, nil
+	}
+	times := onscreen.SampleTimes(list, meta.IntervalS)
+	if len(times) != meta.Frames {
 		return false, nil
 	}
 	body, err := r.st.OnscreenTextResponse(ctx, docID)
 	if err != nil {
 		return false, fmt.Errorf("read the stored on-screen text response: %w", err)
 	}
-	times := onscreen.SampleTimes(list, meta.IntervalS)
 	_, frames, err := onscreen.Parse(body, times, meta.MinScore)
 	if err != nil {
 		return false, nil
@@ -601,14 +625,22 @@ func (r *synopsisRun) failureText(err error) string {
 	return RedactSecretsInMessage(err.Error(), r.secrets)
 }
 
-// answerHasSecret reports whether an answer matches a secret pattern, as
-// written or in any text of its decoded record.
+// answerHasSecret reports whether an answer matches a secret pattern (SPEC
+// §8.13.6: each answer is screened in full). It checks the answer as written,
+// every string of its decoded JSON object (each key and each string value,
+// also of members the parser ignores, with the JSON escapes decoded) and
+// each text of the record.
 func (r *synopsisRun) answerHasSecret(answer string) bool {
 	if !r.secrets.Enabled() {
 		return false
 	}
 	if r.secrets.MatchString(answer) {
 		return true
+	}
+	for _, text := range synopsis.DecodedStrings(answer) {
+		if r.secrets.MatchString(text) {
+			return true
+		}
 	}
 	for _, text := range synopsis.ParseAnswer(answer).Record.Texts() {
 		if text != "" && r.secrets.MatchString(text) {
@@ -663,7 +695,11 @@ func (r *synopsisRun) documentRecord(plan *synopsisPlan) (synopsis.Record, synop
 		return parsed.Record, counts
 	}
 	rec, counts := r.mergeParts(plan)
+	// The final answer gives only the header and the description, but every
+	// item it drops counts (SPEC §8.13.4): a dropped item of any answer is
+	// counted in items_dropped.
 	final := r.parse(plan.answers[len(plan.parts)], &counts)
+	counts.itemsDropped += final.Dropped
 	rec.Header, rec.Description = final.Record.Header, final.Record.Description
 	return rec, counts
 }

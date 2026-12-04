@@ -55,13 +55,7 @@ func ParseAnswer(answer string) Parsed {
 	if s == "" {
 		return Parsed{}
 	}
-	obj, ok := decodeObject(s)
-	if !ok {
-		first, last := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}')
-		if first >= 0 && last > first {
-			obj, ok = decodeObject(s[first : last+1])
-		}
-	}
+	obj, ok := answerObject(s)
 	if !ok {
 		return Parsed{Unparsed: true}
 	}
@@ -72,6 +66,52 @@ func ParseAnswer(answer string) Parsed {
 	out.Record.People, out.Dropped = readPeople(obj["people"], out.Dropped)
 	out.Record.Segments, out.Dropped = readSegments(obj["segments"], out.Dropped)
 	return out
+}
+
+// answerObject finds the JSON object of a trimmed answer (SPEC §8.13.4 rule
+// 2): the whole answer, else the text from its first `{` to its last `}`.
+func answerObject(s string) (map[string]any, bool) {
+	obj, ok := decodeObject(s)
+	if !ok {
+		first, last := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}')
+		if first >= 0 && last > first {
+			obj, ok = decodeObject(s[first : last+1])
+		}
+	}
+	return obj, ok
+}
+
+// DecodedStrings returns every string of the JSON object of an answer, the
+// object that ParseAnswer reads: each key and each string value at any depth,
+// also in members the parser ignores, with the JSON escapes decoded. An
+// answer with no JSON object gives none. The secret screen (SPEC §8.13.6)
+// checks each of them, because an escape can hide a secret from the answer
+// as written.
+func DecodedStrings(answer string) []string {
+	obj, ok := answerObject(strings.TrimSpace(answer))
+	if !ok {
+		return nil
+	}
+	var out []string
+	collectStrings(obj, &out)
+	return out
+}
+
+// collectStrings appends the keys and string values of a decoded JSON value.
+func collectStrings(value any, out *[]string) {
+	switch v := value.(type) {
+	case string:
+		*out = append(*out, v)
+	case map[string]any:
+		for key, item := range v {
+			*out = append(*out, key)
+			collectStrings(item, out)
+		}
+	case []any:
+		for _, item := range v {
+			collectStrings(item, out)
+		}
+	}
 }
 
 // decodeObject decodes exactly one JSON object, with numbers kept as written.
