@@ -1611,8 +1611,9 @@ media:
   with no new request.
 - **Failures.** A failed request logs a warning, counts in the run's error
   total and records `FACES_FAILED` in the run manifest. The document keeps its
-  status and its earlier per-shot values, and the next scan requests the video
-  again.
+  status, and the next scan requests the video again. The earlier per-shot
+  values stay only when the content of the video did not change: changed
+  content deletes them before the request (see **Changed media**).
 - **Changed media.** When a video's content changes, its per-shot values are
   deleted, also while the engine is off. The stored response stays, unused,
   until a new response replaces it.
