@@ -147,8 +147,16 @@ func (r generateResponse) tokenUsage() (usage.Usage, bool) {
 	}, true
 }
 
-// Generate implements model.Generator via {base}/v1/messages.
+// Generate implements model.Generator via {base}/v1/messages, with the
+// client's default answer limit (max_tokens 4096).
 func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
+	return c.GenerateWithMaxTokens(ctx, prompt, 0)
+}
+
+// GenerateWithMaxTokens implements model.BoundedGenerator: it is Generate
+// with max_tokens set to maxTokens for this call. A maxTokens <= 0 uses the
+// client default, as Generate does.
+func (c *Client) GenerateWithMaxTokens(ctx context.Context, prompt string, maxTokens int) (string, error) {
 	if strings.TrimSpace(c.APIKey) == "" {
 		return "", &model.ProviderError{Code: "ANTHROPIC_AUTH", Message: "missing Anthropic API key", Retryable: false}
 	}
@@ -156,7 +164,10 @@ func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
 	if chatModel == "" {
 		chatModel = DefaultChatModel
 	}
-	text, err := c.complete(ctx, chatModel, prompt)
+	if maxTokens <= 0 {
+		maxTokens = defaultMaxTokens
+	}
+	text, err := c.complete(ctx, chatModel, prompt, maxTokens)
 	if err != nil {
 		return "", err
 	}
@@ -169,8 +180,9 @@ func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
 // complete sends one user message with content (a prompt string or vision
 // blocks) to {base}/v1/messages, with the client's retries and the temperature
 // fallback. It returns the trimmed text of the answer, which can be empty: the
-// caller decides if an empty answer is an error.
-func (c *Client) complete(ctx context.Context, chatModel string, content any) (string, error) {
+// caller decides if an empty answer is an error. maxTokens is the max_tokens
+// of the request.
+func (c *Client) complete(ctx context.Context, chatModel string, content any, maxTokens int) (string, error) {
 	maxRetries := c.MaxRetries
 	if maxRetries < 0 {
 		maxRetries = 0
@@ -187,14 +199,14 @@ func (c *Client) complete(ctx context.Context, chatModel string, content any) (s
 				return "", err
 			}
 		}
-		text, err := c.generateOnce(ctx, chatModel, content, timeout)
+		text, err := c.generateOnce(ctx, chatModel, content, maxTokens, timeout)
 		if providerhttp.RefusesParam(err, "temperature") {
 			// Decided on THIS request's error, not on the flag: a concurrent
 			// worker may have recorded the refusal while this request was in
 			// flight, and this request still carried the parameter. The retry
 			// reads the flag when it builds its body.
 			c.temperatureRefused.Record(chatModel)
-			text, err = c.generateOnce(ctx, chatModel, content, timeout)
+			text, err = c.generateOnce(ctx, chatModel, content, maxTokens, timeout)
 		}
 		if err == nil {
 			return text, nil
@@ -208,10 +220,10 @@ func (c *Client) complete(ctx context.Context, chatModel string, content any) (s
 	return "", lastErr
 }
 
-func (c *Client) generateOnce(ctx context.Context, chatModel string, content any, timeout time.Duration) (string, error) {
+func (c *Client) generateOnce(ctx context.Context, chatModel string, content any, maxTokens int, timeout time.Duration) (string, error) {
 	req := generateRequest{
 		Model:     chatModel,
-		MaxTokens: defaultMaxTokens,
+		MaxTokens: maxTokens,
 		Messages:  []generateMessage{{Role: "user", Content: content}},
 	}
 	if !c.temperatureRefused.Refused(chatModel) {

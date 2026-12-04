@@ -275,6 +275,40 @@ func TestSynopsis0108_DisabledWritesNothingAndKeepsTheRepresentation(t *testing.
 	}
 }
 
+// plainChat is a Generator that cannot cap its answer.
+type plainChat struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *plainChat) Generate(context.Context, string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	return synopsisAnswer, nil
+}
+
+// SPEC §8.13.4: the answer limit is media.synopsis.max_output_tokens. A chat
+// client that cannot take that cap would send another one, so the step
+// refuses it with one warning and sends no request.
+func TestSynopsis0108_UnboundedClientIsRefused(t *testing.T) {
+	t.Parallel()
+	r := newSynopsisRig(t)
+	svc := r.service(t, nil)
+	plain := &plainChat{}
+	svc.SetSynopsisGenerator(plain, synopsisProfile)
+	r.run(t, svc)
+	if plain.calls != 0 || r.gen.count() != 0 {
+		t.Fatalf("chat calls = %d (plain) and %d (bounded), want 0: the binding is refused", plain.calls, r.gen.count())
+	}
+	if _, ok := r.synopsisRep(t, "talk.mp3"); ok {
+		t.Fatal("a refused binding wrote a synopsis")
+	}
+	if !strings.Contains(r.logs.String(), "cannot set the answer limit (media.synopsis.max_output_tokens)") {
+		t.Fatalf("the refusal is not logged:\n%s", r.logs.String())
+	}
+}
+
 func TestSynopsis0108_FailureIsSoftAndRetriedNextScan(t *testing.T) {
 	t.Parallel()
 	r := newSynopsisRig(t)

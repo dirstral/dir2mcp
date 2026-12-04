@@ -11,9 +11,11 @@ import (
 	"github.com/dirstral/dir2mcp/internal/editorial"
 	"github.com/dirstral/dir2mcp/internal/langdetect"
 	"github.com/dirstral/dir2mcp/internal/model"
+	"github.com/dirstral/dir2mcp/internal/onscreen"
 	"github.com/dirstral/dir2mcp/internal/provider"
 	"github.com/dirstral/dir2mcp/internal/providerfactory"
 	"github.com/dirstral/dir2mcp/internal/secretmatch"
+	"github.com/dirstral/dir2mcp/internal/shots"
 	"github.com/dirstral/dir2mcp/internal/store"
 	"github.com/dirstral/dir2mcp/internal/subexport"
 	"github.com/dirstral/dir2mcp/internal/synopsis"
@@ -38,15 +40,35 @@ type synopsisStore interface {
 	PutSynopsisAnswer(ctx context.Context, a store.SynopsisAnswer) error
 	DeleteUnusedSynopsisAnswers(ctx context.Context, docID int64, contentHash, identityHash, inputHash string) (int64, error)
 	ActiveRepresentationState(ctx context.Context, docID int64, repType string) (repHash, metaJSON string, found bool, err error)
+	Shots(ctx context.Context, docID int64) ([]shots.Shot, error)
+	OnscreenTextState(ctx context.Context, docID int64) (store.OnscreenTextRow, bool, error)
+	OnscreenTextResponse(ctx context.Context, docID int64) ([]byte, error)
 }
 
 // SetSynopsisGenerator overrides the synopsis binding (tests). A nil
 // generator turns the synopsis off for this service. The profile gives the
-// binding part of the synopsis identity; its ChatModel is the model.
+// binding part of the synopsis identity; its ChatModel is the model. A
+// generator that cannot cap its answer is refused, as a built one is.
 func (s *Service) SetSynopsisGenerator(gen model.Generator, p provider.Profile) {
 	s.synopsisMu.Lock()
 	defer s.synopsisMu.Unlock()
-	s.synopsisGen, s.synopsisProfile, s.synopsisDone = gen, p, true
+	s.synopsisGen, s.synopsisProfile, s.synopsisDone = nil, p, true
+	if gen != nil && s.refuseUnboundedSynopsis(gen, p) {
+		return
+	}
+	s.synopsisGen = gen
+}
+
+// refuseUnboundedSynopsis reports whether gen cannot set the largest answer
+// of a request. SPEC §8.13.4 sets it to media.synopsis.max_output_tokens, so
+// a client that would send another limit is refused with one warning, and no
+// synopsis is written in this run.
+func (s *Service) refuseUnboundedSynopsis(gen model.Generator, p provider.Profile) bool {
+	if _, ok := gen.(model.BoundedGenerator); ok {
+		return false
+	}
+	s.getLogger().Printf("warning: media.synopsis.enabled but the chat client of kind %q cannot set the answer limit (media.synopsis.max_output_tokens); no synopsis is written (SPEC §8.13.4)", p.Kind)
+	return true
 }
 
 // resolveSynopsisGenerator builds the synopsis binding once (SPEC §8.13.1).
@@ -72,6 +94,9 @@ func (s *Service) resolveSynopsisGenerator() (model.Generator, provider.Profile)
 			break
 		}
 		p.ChatModel = providerfactory.EffectiveChatModel(p)
+		if s.refuseUnboundedSynopsis(gen, p) {
+			break
+		}
 		s.synopsisGen, s.synopsisProfile = gen, p
 	}
 	return s.synopsisGen, s.synopsisProfile
@@ -102,8 +127,11 @@ func (s *Service) runSynopsisPass(ctx context.Context, force bool) error {
 	if !ok {
 		return nil
 	}
-	gen, profile := s.resolveSynopsisGenerator()
-	if gen == nil {
+	resolved, profile := s.resolveSynopsisGenerator()
+	// Both setters refuse a generator that cannot cap its answer, so a
+	// resolved generator is always bounded.
+	gen, ok := resolved.(model.BoundedGenerator)
+	if !ok {
 		return nil
 	}
 	run, err := s.newSynopsisRun(st, gen, profile, force)
@@ -133,7 +161,7 @@ func (s *Service) runSynopsisPass(ctx context.Context, force bool) error {
 type synopsisRun struct {
 	svc         *Service
 	st          synopsisStore
-	gen         model.Generator
+	gen         model.BoundedGenerator
 	profile     provider.Profile
 	identity    synopsis.Identity
 	idHash      string
@@ -149,7 +177,7 @@ type synopsisRun struct {
 }
 
 // newSynopsisRun resolves the synopsis identity of this pass (SPEC §8.13.7).
-func (s *Service) newSynopsisRun(st synopsisStore, gen model.Generator, profile provider.Profile, force bool) (*synopsisRun, error) {
+func (s *Service) newSynopsisRun(st synopsisStore, gen model.BoundedGenerator, profile provider.Profile, force bool) (*synopsisRun, error) {
 	// Failure messages and answers pass the secret patterns before they reach
 	// the log, the run manifest or the store.
 	secrets, err := compileSecretMatcher(s.cfg)
@@ -323,13 +351,25 @@ func (r *synopsisRun) sourceTranscript(ctx context.Context, docID int64) (*store
 }
 
 // addOnscreen adds the lines of the shot chunks of the active onscreen_text
-// representation (SPEC §8.13.3). The persistent chunk is not input.
+// representation (SPEC §8.13.3). The persistent chunk is not input. A video
+// with no current shots has no shot chunk to read: its on-screen text is not
+// input.
 func (r *synopsisRun) addOnscreen(ctx context.Context, docID int64, m *synopsis.Material) error {
 	chunks, metaJSON, err := r.activeChunks(ctx, docID, RepTypeOnscreenText)
+	if err != nil || len(chunks) == 0 {
+		return err
+	}
+	list, err := r.st.Shots(ctx, docID)
+	if err != nil {
+		return fmt.Errorf("read shots: %w", err)
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	persistent, err := r.persistentOnscreenChunk(ctx, docID, chunks, metaJSON, list)
 	if err != nil {
 		return err
 	}
-	persistent := persistentOnscreenChunk(chunks, metaJSON)
 	for i, c := range chunks {
 		if i == persistent || !c.HasTime {
 			continue
@@ -374,45 +414,81 @@ func (r *synopsisRun) activeChunks(ctx context.Context, docID int64, repType str
 }
 
 // persistentOnscreenChunk returns the index of the persistent chunk of an
-// onscreen_text representation, or -1 (SPEC §8.12.6). It is the last chunk,
-// with the span [0, D), where D is the end of the last shot. A shot chunk can
-// have that span only when the video has one shot, so with two chunks or more,
-// or with two shots or more, the last chunk with that span is the persistent
-// one. A single chunk of a video with one shot is read as a shot chunk.
-func persistentOnscreenChunk(chunks []store.RepresentationChunk, metaJSON string) int {
+// onscreen_text representation, or -1 (SPEC §8.12.6). Shot chunks have the
+// span of their shot. The persistent chunk is last and has the span [0, D),
+// where D is the end of the last shot (§8.10.4). So a last chunk with another
+// span is a shot chunk. With two shots or more, no shot chunk can have the
+// span [0, D), so a last chunk with that span is the persistent one. With one
+// shot, the span cannot tell the two apart: two chunks are a shot chunk and
+// the persistent chunk, and one chunk is persistent only when its lines are
+// persistent texts of the stored response (onscreenChunkIsPersistent).
+func (r *synopsisRun) persistentOnscreenChunk(ctx context.Context, docID int64, chunks []store.RepresentationChunk, metaJSON string, list []shots.Shot) (int, error) {
 	n := len(chunks)
-	if n == 0 {
-		return -1
+	if n == 0 || len(list) == 0 {
+		return -1, nil
 	}
 	last := chunks[n-1]
-	if !last.HasTime || last.StartMS != 0 {
-		return -1
+	if !last.HasTime || last.StartMS != 0 || last.EndMS != list[len(list)-1].EndMS {
+		return -1, nil
 	}
-	end := 0
-	for _, c := range chunks {
-		if c.HasTime && c.EndMS > end {
-			end = c.EndMS
-		}
+	if len(list) >= 2 || n >= 2 {
+		return n - 1, nil
 	}
-	if last.EndMS != end {
-		return -1
+	persistent, err := r.onscreenChunkIsPersistent(ctx, docID, last, metaJSON, list)
+	if err != nil || !persistent {
+		return -1, err
 	}
-	if n >= 2 || onscreenMetaShots(metaJSON) >= 2 {
-		return n - 1
-	}
-	return -1
+	return n - 1, nil
 }
 
-// onscreenMetaShots reads the shot count an onscreen_text representation
-// records. A meta_json that does not decode gives 0.
-func onscreenMetaShots(metaJSON string) int {
-	var meta struct {
-		Shots int `json:"shots"`
+// onscreenBuildMeta is the part of an onscreen_text meta_json that names the
+// build inputs of the representation (SPEC §5.2, §8.12.7).
+type onscreenBuildMeta struct {
+	IntervalS           float64 `json:"interval_s"`
+	MinScore            float64 `json:"min_score"`
+	PersistentShare     float64 `json:"persistent_share"`
+	ShotsSHA256         string  `json:"shots_sha256"`
+	ResponseCreatedUnix int64   `json:"response_created_unix"`
+}
+
+// onscreenChunkIsPersistent decides the one chunk of a video with one shot.
+// It reads the stored response again with the parameters that the
+// representation records (onscreen.Parse, then onscreen.PersistentTexts). The
+// chunk is persistent when each of its lines is a persistent text. A shot
+// chunk holds only texts that are not persistent, so one line decides, but
+// every line is checked. When the stored data cannot decide (the meta does not
+// decode, the shots or the stored response are not the ones the
+// representation was built from, or the response does not parse), the chunk
+// is read as a shot chunk.
+func (r *synopsisRun) onscreenChunkIsPersistent(ctx context.Context, docID int64, chunk store.RepresentationChunk, metaJSON string, list []shots.Shot) (bool, error) {
+	var meta onscreenBuildMeta
+	if json.Unmarshal([]byte(metaJSON), &meta) != nil || meta.ShotsSHA256 != shotRangesSHA256(list) {
+		return false, nil
 	}
-	if json.Unmarshal([]byte(metaJSON), &meta) != nil {
-		return 0
+	row, found, err := r.st.OnscreenTextState(ctx, docID)
+	if err != nil {
+		return false, fmt.Errorf("read the stored on-screen text response: %w", err)
 	}
-	return meta.Shots
+	if !found || !row.HasResponse || row.CreatedUnix != meta.ResponseCreatedUnix {
+		return false, nil
+	}
+	body, err := r.st.OnscreenTextResponse(ctx, docID)
+	if err != nil {
+		return false, fmt.Errorf("read the stored on-screen text response: %w", err)
+	}
+	times := onscreen.SampleTimes(list, meta.IntervalS)
+	_, frames, err := onscreen.Parse(body, times, meta.MinScore)
+	if err != nil {
+		return false, nil
+	}
+	texts := onscreen.PersistentTexts(frames, len(times), meta.PersistentShare)
+	lines := strings.Split(chunk.Text, "\n")
+	for _, line := range lines {
+		if !texts[line] {
+			return false, nil
+		}
+	}
+	return len(lines) > 0, nil
 }
 
 // requestMissing sends the requests of a document that have no stored
@@ -484,13 +560,10 @@ func (r *synopsisRun) request(ctx context.Context, plan *synopsisPlan, index int
 }
 
 // generate sends one request: one user turn, with the largest answer set to
-// media.synopsis.max_output_tokens when the generator can bound it. The chat
-// adapters ask for temperature 0 when the endpoint supports it.
+// media.synopsis.max_output_tokens (SPEC §8.13.4). The chat adapters ask for
+// temperature 0 when the endpoint supports it.
 func (r *synopsisRun) generate(ctx context.Context, text string) (string, error) {
-	if bounded, ok := r.gen.(model.BoundedGenerator); ok {
-		return bounded.GenerateWithMaxTokens(ctx, text, r.maxOut)
-	}
-	return r.gen.Generate(ctx, text)
+	return r.gen.GenerateWithMaxTokens(ctx, text, r.maxOut)
 }
 
 // observe applies the stop rule to the result of one request and logs the

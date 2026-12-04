@@ -339,6 +339,10 @@ type chatRequest struct {
 	// discards the response body, so there is no refusal to detect and no
 	// fallback: a 400 surfaces as it always did.
 	Temperature *float64 `json:"temperature,omitempty"`
+	// MaxTokens is the largest answer of this call. It is set only by
+	// GenerateWithMaxTokens; Generate leaves it out, so the endpoint uses its
+	// own default.
+	MaxTokens int `json:"max_tokens,omitempty"`
 }
 
 type chatResponse struct {
@@ -373,8 +377,19 @@ func (r chatResponse) tokenUsage() (usage.Usage, bool) {
 	}, true
 }
 
-// Generate implements model.Generator via Cohere's v2 /v2/chat endpoint.
+// Generate implements model.Generator via Cohere's v2 /v2/chat endpoint. It
+// sends no answer limit: the endpoint uses its own default.
 func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
+	return c.GenerateWithMaxTokens(ctx, prompt, 0)
+}
+
+// GenerateWithMaxTokens implements model.BoundedGenerator: it is Generate
+// with max_tokens set to maxTokens for this call. A maxTokens <= 0 sends no
+// limit, as Generate does.
+func (c *Client) GenerateWithMaxTokens(ctx context.Context, prompt string, maxTokens int) (string, error) {
+	if maxTokens < 0 {
+		maxTokens = 0
+	}
 	if strings.TrimSpace(c.APIKey) == "" {
 		return "", &model.ProviderError{Code: "COHERE_AUTH", Message: "missing Cohere API key", Retryable: false}
 	}
@@ -387,16 +402,17 @@ func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
 		timeout = defaultGenerationTimeout
 	}
 	return retry(ctx, c, func() (string, error) {
-		return c.generateOnce(ctx, chatModel, prompt, timeout)
+		return c.generateOnce(ctx, chatModel, prompt, maxTokens, timeout)
 	})
 }
 
-func (c *Client) generateOnce(ctx context.Context, chatModel, prompt string, timeout time.Duration) (string, error) {
+func (c *Client) generateOnce(ctx context.Context, chatModel, prompt string, maxTokens int, timeout time.Duration) (string, error) {
 	zero := 0.0
 	body, err := json.Marshal(chatRequest{
 		Model:       chatModel,
 		Messages:    []chatMessage{{Role: "user", Content: prompt}},
 		Temperature: &zero,
+		MaxTokens:   maxTokens,
 	})
 	if err != nil {
 		return "", &model.ProviderError{Code: "COHERE_FAILED", Message: "failed to marshal generation request", Retryable: false, Cause: err}

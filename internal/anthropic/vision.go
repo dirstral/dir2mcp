@@ -48,5 +48,5 @@ func (c *Client) GenerateWithImages(ctx context.Context, prompt string, images [
 			Data:      base64.StdEncoding.EncodeToString(img.Data),
 		}})
 	}
-	return c.complete(ctx, visionModel, blocks)
+	return c.complete(ctx, visionModel, blocks, defaultMaxTokens)
 }

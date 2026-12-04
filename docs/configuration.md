@@ -1493,6 +1493,9 @@ media:
 - **The input.** One line `[HH:MM:SS] <text>` for each transcript chunk, the
   on-screen text of each shot (`media.onscreen_text`, without the persistent
   text such as a logo) and, with `include_captions: true`, the shot captions.
+  The on-screen text is input only while the video has its shots. For a video
+  with one shot, the stored on-screen text response tells the persistent text
+  from the text of the shot.
   A `Language:` line names the transcript language when it is known. The input
   holds no file name, path or duration.
 - **Parts.** An input longer than `max_input_chars` is split into parts in time
@@ -1503,8 +1506,10 @@ media:
   `topics`, `segments` and `description`. Items that do not have the expected
   shape are dropped and counted in the representation's `items_dropped`; an
   answer with no JSON object counts as `unparsed`. Neither is a failure.
-  `max_output_tokens` is sent to providers of kind `openai`; other kinds use
-  their own answer limit.
+  Every request sets the largest answer to `max_output_tokens`, for each chat
+  kind (`openai`, `anthropic`, `gemini` and `cohere`). A chat client that
+  cannot set that limit is refused: the daemon logs one warning and writes no
+  synopsis.
 - **Cost.** Each answer is stored under the synopsis identity (the provider,
   its `base_url` and model, both prompts, `max_input_chars`,
   `max_output_tokens` and `include_captions`) and the hash of the input. A
