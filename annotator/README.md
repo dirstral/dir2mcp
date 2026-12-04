@@ -380,6 +380,61 @@ films it gave the same 217 cuts as the reference TransNetV2 run (all within
 finds cuts that ffmpeg's scene score misses: cuts inside an inset or
 split-screen picture, and cuts between dark shots (design 0007).
 
+### Face detection (`--face-detector`)
+
+With `--face-detector`, the same server also answers `POST /faces`
+(dirstral-spec SPEC §8.14), for dir2mcp's `media.faces.engine: serve`. The
+route is served only when a model path is given. It is not the `--faces`
+recognizer above: `/faces` is detection only. It returns a box, a score and
+five landmarks for each face, and never an embedding, an identity, a cluster
+or an attribute of a person. The code does not import the recognition code.
+
+The detector is OpenCV's YuNet (`cv2.FaceDetectorYN`). It needs the
+`face-detect` extra (OpenCV 4.8 or later) and `ffmpeg` on the host. The
+weights are not in this repository. Download
+`face_detection_yunet_2023mar.onnx` (about 230 KB) from the OpenCV model zoo:
+<https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet>.
+The model is under the MIT License (Copyright (c) 2020 Shiqi Yu); the
+`LICENSE` file is in the same directory of the zoo.
+
+```bash
+pip install -e '.[face-detect]'
+dirstral-annotate serve --news --shots --face-detector face_detection_yunet_2023mar.onnx --port 8765
+# or give the path in the environment:
+DIRSTRAL_ANNOTATOR_FACE_DETECTOR=/models/face_detection_yunet_2023mar.onnx dirstral-annotate serve --news
+```
+
+```yaml
+media:
+  shots:
+    detector: serve
+    base_url: http://127.0.0.1:8765
+  faces:
+    engine: serve
+    base_url: http://127.0.0.1:8765
+```
+
+- **Request.** `{"path": "<abs media path>", "times_ms": [2800, 9100], "image_height": 720}`.
+  For each time, ffmpeg decodes the first frame at or after it and scales it
+  to `image_height` with the aspect ratio kept. A smaller video is read at its
+  own height: a frame is never scaled up. A time past the end of the media
+  gets no frame, which dir2mcp reads as a keyframe with no faces.
+- **Response.** `{"engine": {"name": "yunet", "version": "..."}, "frames":
+  [{"t_ms", "width", "height", "faces": [{"box", "score", "landmarks"}]}]}`.
+  A box is `[x1, y1, x2, y2]` and a landmark is `[x, y]`, as fractions of the
+  frame, clipped to it. The landmarks are the two eyes, the nose tip and the
+  two mouth corners. A face with a landmark outside the frame comes back
+  without landmarks. The
+  engine version holds the OpenCV version, the model file name and the start
+  of its SHA-256, and the thresholds, so a changed model is a changed engine.
+- **Thresholds.** YuNet drops a face below `--face-score-threshold` (default
+  0.5). dir2mcp applies its own `media.faces.min_score` (default 0.6) on top,
+  so keep the server value at or below it. One frame returns at most 64
+  faces, highest scores first.
+- **Failures.** A bad body is a 400, a missing file a 404, and a decode or
+  model failure a 502 with the code `FACES_FAILED` and no exception text.
+  A model path that does not load stops the server at startup.
+
 ## Evaluate (the phase-1 gate)
 
 ```bash
@@ -478,3 +533,8 @@ against the serve handler and a schema-agreement test validating responses
 against the dirstral-spec draft wire contract (a hard failure if `jsonschema`
 is missing, skipped only when the `dirstral-spec` schema isn't checked out).
 The dir2mcp side is pinned by `tests/ingest/recognize_test.go`.
+
+The `/faces` tests use a fake detector, so they need no OpenCV and no model.
+One test runs the real YuNet model when
+`DIRSTRAL_ANNOTATOR_TEST_FACE_DETECTOR` holds the path of the weights and the
+`face-detect` extra is installed. Otherwise it is skipped.
