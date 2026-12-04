@@ -427,6 +427,14 @@ const maxOffsetSeconds = 1e12
 // with an optional fraction of one to three digits.
 var offsetRe = regexp.MustCompile(`^(\d+)(?::(\d+))?(?::(\d+))?(?:\.(\d{1,3}))?$`)
 
+// ParseOffset parses a segment start `t` to milliseconds by the rules of SPEC
+// §7.11.2: a non-negative JSON number of seconds (a json.Number), or a string
+// HH:MM:SS, MM:SS or SS with an optional fraction of one to three digits. The
+// media synopsis (SPEC §8.13.4) reads its segment times with the same rules.
+func ParseOffset(value any) (int64, error) {
+	return parseOffset(value)
+}
+
 // parseOffset parses `t` to milliseconds (SPEC §7.11.2).
 func parseOffset(value any) (int64, error) {
 	switch v := value.(type) {

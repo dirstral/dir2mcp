@@ -136,6 +136,16 @@ const (
 	MinOnscreenTextImageHeight = 64
 )
 
+// Media synopsis defaults (SPEC §8.13.1). The synopsis is off by default. The
+// default prompts live in internal/synopsis; an unset prompt selects them.
+const (
+	DefaultSynopsisMaxInputChars   = 200000
+	DefaultSynopsisMaxOutputTokens = 4096
+	// MinSynopsisMaxInputChars and MinSynopsisMaxOutputTokens bound the keys.
+	MinSynopsisMaxInputChars   = 4000
+	MinSynopsisMaxOutputTokens = 256
+)
+
 // defaultRetrievalMinScore is the shipped default for `retrieval.min_score`,
 // the RELATIVE pruning floor of SPEC §9.4.3, which requires the floor to ship
 // enabled. The floor compares each score as a RATIO to the best score of the
@@ -953,6 +963,19 @@ type Config struct {
 	OnscreenTextPersistentShare       float64       // the share of sampled frames that makes a text persistent
 	OnscreenTextTimeout               time.Duration // floor of the bound on one call
 	OnscreenTextTimeoutPerMediaSecond float64       // seconds of bound per second of media
+
+	// Media synopsis (SPEC §8.13, `media.synopsis.*`). Off by default. The
+	// binding is model.synopsis in the providers document, else the chat
+	// binding.
+	SynopsisEnabled bool
+	// SynopsisPrompt and SynopsisFinalPrompt are nil when the key is unset:
+	// the default prompt applies. A set prompt that is empty or only white
+	// space is CONFIG_INVALID.
+	SynopsisPrompt          *string
+	SynopsisFinalPrompt     *string
+	SynopsisMaxInputChars   int  // the largest input of one request, in code points
+	SynopsisMaxOutputTokens int  // the largest answer of one request, in tokens
+	SynopsisIncludeCaptions bool // add the shot captions to the input
 
 	// MediaSidecarsDisabled opts OUT of subtitle sidecar ingestion (spec
 	// §8.6.4). Sidecar ingestion is enabled by default (spec default
@@ -1782,6 +1805,12 @@ type fileConfig struct {
 	OnscreenTextPersistentShare         *float64
 	OnscreenTextTimeout                 *time.Duration
 	OnscreenTextTimeoutPerMediaSecond   *float64
+	SynopsisEnabled                     *bool
+	SynopsisPrompt                      *string
+	SynopsisFinalPrompt                 *string
+	SynopsisMaxInputChars               *int
+	SynopsisMaxOutputTokens             *int
+	SynopsisIncludeCaptions             *bool
 	QualityGatesEnabled                 *bool
 	LanguageDetectionEnabled            *bool
 	MediaSidecarsDisabled               *bool
@@ -2004,6 +2033,12 @@ type persistedConfig struct {
 	OnscreenTextPersistentShare         float64       `yaml:"media_onscreen_text_persistent_share"`
 	OnscreenTextTimeout                 time.Duration `yaml:"media_onscreen_text_timeout"`
 	OnscreenTextTimeoutPerMediaSecond   float64       `yaml:"media_onscreen_text_timeout_per_media_second"`
+	SynopsisEnabled                     bool          `yaml:"media_synopsis_enabled"`
+	SynopsisPrompt                      *string       `yaml:"media_synopsis_prompt,omitempty"`
+	SynopsisFinalPrompt                 *string       `yaml:"media_synopsis_final_prompt,omitempty"`
+	SynopsisMaxInputChars               int           `yaml:"media_synopsis_max_input_chars"`
+	SynopsisMaxOutputTokens             int           `yaml:"media_synopsis_max_output_tokens"`
+	SynopsisIncludeCaptions             bool          `yaml:"media_synopsis_include_captions"`
 	QualityGatesEnabled                 bool          `yaml:"quality_gates_enabled"`
 	LanguageDetectionEnabled            bool          `yaml:"language_detection_enabled"`
 	MediaSidecarsDisabled               bool          `yaml:"media_sidecars_disabled"`
@@ -2336,6 +2371,8 @@ func Default() Config {
 		OnscreenTextMinScore:           DefaultOnscreenTextMinScore,
 		OnscreenTextPersistentShare:    DefaultOnscreenTextPersistentShare,
 		OnscreenTextTimeout:            DefaultOnscreenTextTimeout,
+		SynopsisMaxInputChars:          DefaultSynopsisMaxInputChars,
+		SynopsisMaxOutputTokens:        DefaultSynopsisMaxOutputTokens,
 
 		OnscreenTextTimeoutPerMediaSecond: DefaultOnscreenTextTimeoutPerMediaSecond,
 		STTMistralModel:                   "voxtral-mini-latest",
@@ -2573,6 +2610,12 @@ func buildPersistedConfig(cfg *Config) persistedConfig {
 		OnscreenTextPersistentShare:         cfg.OnscreenTextPersistentShare,
 		OnscreenTextTimeout:                 cfg.OnscreenTextTimeout,
 		OnscreenTextTimeoutPerMediaSecond:   cfg.OnscreenTextTimeoutPerMediaSecond,
+		SynopsisEnabled:                     cfg.SynopsisEnabled,
+		SynopsisPrompt:                      copyStringPtr(cfg.SynopsisPrompt),
+		SynopsisFinalPrompt:                 copyStringPtr(cfg.SynopsisFinalPrompt),
+		SynopsisMaxInputChars:               cfg.SynopsisMaxInputChars,
+		SynopsisMaxOutputTokens:             cfg.SynopsisMaxOutputTokens,
+		SynopsisIncludeCaptions:             cfg.SynopsisIncludeCaptions,
 		QualityGatesEnabled:                 cfg.QualityGatesEnabled,
 		LanguageDetectionEnabled:            cfg.LanguageDetectionEnabled,
 		MediaSidecarsDisabled:               cfg.MediaSidecarsDisabled,
@@ -3128,6 +3171,23 @@ func applyOnscreenTextFileParsed(cfg *Config, fc fileConfig) {
 	setIfPresent(&cfg.OnscreenTextPersistentShare, fc.OnscreenTextPersistentShare)
 	setIfPresent(&cfg.OnscreenTextTimeout, fc.OnscreenTextTimeout)
 	setIfPresent(&cfg.OnscreenTextTimeoutPerMediaSecond, fc.OnscreenTextTimeoutPerMediaSecond)
+	applySynopsisFileParsed(cfg, fc)
+}
+
+// applySynopsisFileParsed copies the set media.synopsis file fields (SPEC
+// §8.13.1) onto cfg. The prompts keep the difference between unset (nil) and
+// set, because a set prompt that is empty is CONFIG_INVALID.
+func applySynopsisFileParsed(cfg *Config, fc fileConfig) {
+	setIfPresent(&cfg.SynopsisEnabled, fc.SynopsisEnabled)
+	if fc.SynopsisPrompt != nil {
+		cfg.SynopsisPrompt = copyStringPtr(fc.SynopsisPrompt)
+	}
+	if fc.SynopsisFinalPrompt != nil {
+		cfg.SynopsisFinalPrompt = copyStringPtr(fc.SynopsisFinalPrompt)
+	}
+	setIfPresent(&cfg.SynopsisMaxInputChars, fc.SynopsisMaxInputChars)
+	setIfPresent(&cfg.SynopsisMaxOutputTokens, fc.SynopsisMaxOutputTokens)
+	setIfPresent(&cfg.SynopsisIncludeCaptions, fc.SynopsisIncludeCaptions)
 }
 
 // copyStringPtr returns a new pointer to the same string, or nil.
@@ -4569,6 +4629,13 @@ var configKeyAliases = map[string]string{
 	"media_onscreen_text_persistent_share":         "media.onscreen_text.persistent_share",
 	"media_onscreen_text_timeout":                  "media.onscreen_text.timeout",
 	"media_onscreen_text_timeout_per_media_second": "media.onscreen_text.timeout_per_media_second",
+	// media.synopsis (SPEC §8.13.1): the snapshot writer's flat spellings.
+	"media_synopsis_enabled":           "media.synopsis.enabled",
+	"media_synopsis_prompt":            "media.synopsis.prompt",
+	"media_synopsis_final_prompt":      "media.synopsis.final_prompt",
+	"media_synopsis_max_input_chars":   "media.synopsis.max_input_chars",
+	"media_synopsis_max_output_tokens": "media.synopsis.max_output_tokens",
+	"media_synopsis_include_captions":  "media.synopsis.include_captions",
 }
 
 // canonicalizeConfigKey lower-cases and trims key and maps it through
@@ -4606,7 +4673,7 @@ func isMapSectionKey(key string) bool {
 		return true
 	case "source", "source.s3":
 		return true
-	case "media", "media.variants", "media.translate", "media.clip", "media.stt", "media.diarize", "media.batch", "media.shots", "media.captions", "media.onscreen_text":
+	case "media", "media.variants", "media.translate", "media.clip", "media.stt", "media.diarize", "media.batch", "media.shots", "media.captions", "media.onscreen_text", "media.synopsis":
 		return true
 	case "media.subtitles", "media.subtitles.ttml", "media.subtitles.smil", "media.subtitles.emit":
 		return true
@@ -4679,9 +4746,13 @@ var boolFileScalarTargets = map[string]func(*fileConfig) **bool{
 	"media.trim_leading_silence": func(c *fileConfig) **bool {
 		return &c.MediaTrimLeadingSilence
 	},
-	"media.vad":                  func(c *fileConfig) **bool { return &c.MediaVAD },
-	"media.diarize.enabled":      func(c *fileConfig) **bool { return &c.MediaDiarizeEnabled },
-	"media.captions.enabled":     func(c *fileConfig) **bool { return &c.CaptionsEnabled },
+	"media.vad":              func(c *fileConfig) **bool { return &c.MediaVAD },
+	"media.diarize.enabled":  func(c *fileConfig) **bool { return &c.MediaDiarizeEnabled },
+	"media.captions.enabled": func(c *fileConfig) **bool { return &c.CaptionsEnabled },
+	"media.synopsis.enabled": func(c *fileConfig) **bool { return &c.SynopsisEnabled },
+	"media.synopsis.include_captions": func(c *fileConfig) **bool {
+		return &c.SynopsisIncludeCaptions
+	},
 	"media.batch.two_phase":      func(c *fileConfig) **bool { return &c.MediaBatchTwoPhase },
 	"media.batch.progress":       func(c *fileConfig) **bool { return &c.MediaBatchProgress },
 	"x402_tools_call_enabled":    func(c *fileConfig) **bool { return &c.X402ToolsCallEnabled },
@@ -4777,6 +4848,12 @@ var intFileScalarTargets = map[string]func(*fileConfig) **int{
 	"media.captions.max_images":   func(c *fileConfig) **int { return &c.CaptionsMaxImages },
 	"media.onscreen_text.image_height": func(c *fileConfig) **int {
 		return &c.OnscreenTextImageHeight
+	},
+	"media.synopsis.max_input_chars": func(c *fileConfig) **int {
+		return &c.SynopsisMaxInputChars
+	},
+	"media.synopsis.max_output_tokens": func(c *fileConfig) **int {
+		return &c.SynopsisMaxOutputTokens
 	},
 }
 
@@ -4942,6 +5019,10 @@ func setShotsStringFileScalar(cfg *fileConfig, key, value string) {
 		cfg.OnscreenTextEngine = strPtr(value)
 	case "media.onscreen_text.base_url":
 		cfg.OnscreenTextBaseURL = strPtr(value)
+	case "media.synopsis.prompt":
+		cfg.SynopsisPrompt = strPtr(value)
+	case "media.synopsis.final_prompt":
+		cfg.SynopsisFinalPrompt = strPtr(value)
 	}
 }
 
@@ -5526,6 +5607,7 @@ func marshalConfigYAML(cfg persistedConfig) ([]byte, error) {
 	writeScalar("media_onscreen_text_persistent_share", strconv.FormatFloat(cfg.OnscreenTextPersistentShare, 'f', -1, 64))
 	writeScalar("media_onscreen_text_timeout", cfg.OnscreenTextTimeout.String())
 	writeScalar("media_onscreen_text_timeout_per_media_second", strconv.FormatFloat(cfg.OnscreenTextTimeoutPerMediaSecond, 'f', -1, 64))
+	writeSynopsisKeys(cfg, writeScalar, writeBool, writeInt)
 	writeScalar("stt_mistral_model", cfg.STTMistralModel)
 	writeScalar("stt_elevenlabs_model", cfg.STTElevenLabsModel)
 	writeScalar("stt_elevenlabs_language_code", cfg.STTElevenLabsLanguageCode)
@@ -6366,6 +6448,7 @@ func (c *Config) Validate() error {
 		c.validateCaptions,
 		c.validateOnscreenText,
 		c.validateOnscreenTextNumbers,
+		c.validateSynopsis,
 		c.validateMediaTranslate,
 		c.validateAnnotationsNameFolds,
 		c.validateMediaSubtitles,

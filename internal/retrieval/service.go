@@ -5556,8 +5556,9 @@ func ragDocHeader(h model.SearchHit) string {
 	// two fields. Wrapping the finished tag covers both and every field a
 	// future span form adds; wrapping the path alone was reviewed as a
 	// header-injection hole (CWE-74) precisely because of the speaker field.
-	// An editorial hit renders as an editor annotation from its source (SPEC
-	// §9.3), never as a bare transcript citation.
+	// An editorial hit renders as an editor annotation from its source and a
+	// synopsis hit as a generated synopsis (SPEC §9.3), never as a bare
+	// transcript citation.
 	header := ragDocOpenMarker + " " + neutralizeHeaderField(FormatHitCitation(h.RelPath, h.RepType, h.Span))
 	if title := strings.TrimSpace(h.Title); title != "" {
 		header += " (" + neutralizeHeaderField(title) + ")"
@@ -6078,7 +6079,9 @@ func matchFilters(hit model.SearchHit, query model.SearchQuery) bool {
 	// carries entities and attributes but never an event or sources, so it is
 	// selected by the first two filters only, and its entity names match
 	// literally. An on-screen text hit (SPEC §8.12.6) carries at most the
-	// attribute `role`, so only the attribute filter can select it.
+	// attribute `role`, so only the attribute filter can select it. A synopsis
+	// hit (SPEC §8.13.6) compares entity ids like an `editorial` hit and
+	// carries no sources, so the source filter never selects it.
 	if !(model.Filter{
 		Entities: query.Entities, Events: query.Events, Attributes: query.Attributes,
 		Sources: query.Sources, EditorialEntities: query.EditorialEntities,

@@ -65,6 +65,10 @@ const (
 	// of a video (SPEC §8.12.6): one chunk per shot with text and one chunk
 	// for the persistent text, each with an observed `time` span.
 	RepTypeOnscreenText = "onscreen_text"
+	// RepTypeSynopsis is the representation type for the media synopsis of
+	// an audio or video document (SPEC §8.13.6): an editorial-shaped record
+	// that a text model wrote, every span with derivation `generated`.
+	RepTypeSynopsis = "synopsis"
 )
 
 // TranscriptRepType returns the rep_type for a transcript in the given language.

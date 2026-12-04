@@ -1441,6 +1441,100 @@ media:
   still matches is left out. The warning names the video and a time, never the
   match.
 
+### Media synopsis (`media.synopsis`)
+
+A media synopsis (SPEC §8.13) is a structured record that a text model writes
+for each audio and video document: a header, the people with their roles, the
+topics, the stories with their start times, and a short description. A
+question about a story in a long recording then finds the synopsis and cites
+the time range of the story. The synopsis is **off** by default.
+
+A synopsis is model output, not authored data. Its hits have `rep_type:
+synopsis`, every span has `derivation: generated`, and a citation reads
+`[news.mp4@t=04:10-09:30 › generated synopsis]` (see
+[the MCP tools guide](mcp-tools.md#synopsis-hits-in-results)).
+
+```yaml
+providers:
+  long-ctx:                       # an OpenAI-compatible server you run
+    kind: openai
+    base_url: http://127.0.0.1:8001/v1
+    chat_model: Qwen/Qwen2.5-14B-Instruct-1M
+model:
+  synopsis:
+    provider: long-ctx            # unset = the chat binding (model.chat)
+    # model: ...                  # unset = the profile's chat_model
+media:
+  synopsis:
+    enabled: true                 # default false
+    # prompt: "..."               # unset = the default prompt
+    # final_prompt: "..."         # unset = the default final prompt
+    max_input_chars: 200000       # largest input of one request, in code points; at least 4000
+    max_output_tokens: 4096       # largest answer of one request; at least 256
+    include_captions: false       # add the shot captions to the input
+```
+
+- **Binding.** The synopsis uses the `chat` capability. With
+  `model.synopsis.provider` unset it uses the `chat` binding, its provider and
+  its model, as `ask` does. A separate binding lets you use a long-context model
+  for synopses and a small, fast model for `ask`. The synopsis sends transcript
+  text to that provider: if text must not leave the host, bind it to a local
+  endpoint or leave the step off.
+- **CONFIG_INVALID.** `enabled: true` when no chat provider resolves; a
+  `model.synopsis.provider` that names no profile, or a profile whose kind
+  cannot chat; a `model.synopsis.provider` with no model (no
+  `model.synopsis.model` and no `chat_model`); a prompt that is set but empty;
+  `max_input_chars` below 4000; `max_output_tokens` below 256. A valid binding
+  to a profile with no credential is not an error: the daemon logs one warning
+  and writes no synopsis in that run.
+- **Scope.** Each audio and video document with a source transcript: the
+  transcript of the first audio track, not a translation. A sidecar transcript
+  counts. A document with no transcript gets no synopsis.
+- **The input.** One line `[HH:MM:SS] <text>` for each transcript chunk, the
+  on-screen text of each shot (`media.onscreen_text`, without the persistent
+  text such as a logo) and, with `include_captions: true`, the shot captions.
+  A `Language:` line names the transcript language when it is known. The input
+  holds no file name, path or duration.
+- **Parts.** An input longer than `max_input_chars` is split into parts in time
+  order. Each part is one request. A final request with `final_prompt` then
+  writes the header and the description from the merged stories, people and
+  topics. A document in `n` parts costs `n + 1` requests.
+- **Answers.** Each request asks for one JSON object with `header`, `people`,
+  `topics`, `segments` and `description`. Items that do not have the expected
+  shape are dropped and counted in the representation's `items_dropped`; an
+  answer with no JSON object counts as `unparsed`. Neither is a failure.
+  `max_output_tokens` is sent to providers of kind `openai`; other kinds use
+  their own answer limit.
+- **Cost.** Each answer is stored under the synopsis identity (the provider,
+  its `base_url` and model, both prompts, `max_input_chars`,
+  `max_output_tokens` and `include_captions`) and the hash of the input. A
+  change to any of them, or a changed transcript, on-screen text or included
+  captions, requests a synopsis again. On a large corpus that is at least one
+  request for each document, so settle the prompt on a sample first. A change
+  of `annotations.name_folds`, of the media duration or of the answer rules
+  rebuilds the synopsis from the stored answers, with no new request. So does a
+  forced reindex.
+- **Its own step.** The synopsis runs at the end of each scan, after shot
+  detection, captions and on-screen text. Turning it on for an indexed corpus
+  summarizes every recording without reprocessing anything else. A document
+  gets its new synopsis only when every request has an answer, so a change of
+  prompt or model replaces it in one step.
+- **Failures.** A failed request logs a warning that names the document and the
+  request, counts in the run's error total and records `SYNOPSIS_FAILED` in
+  the run manifest. The document keeps its status and its earlier synopsis. The
+  next scan sends only the failed request again; no later request of that
+  document is sent in the same scan. An authentication error or a 401, 403 or
+  404 response stops the step for the rest of the scan. So do 10 responses of
+  400 in a row.
+- **Changed media.** When a document's content changes, its synopsis is
+  retired, also while the step is off. With the step off, the stored answers
+  and the existing synopses stay searchable.
+- **Secrets.** Each answer passes `security.secret_patterns` before it is
+  stored. A matching answer is stored empty and gives no synopsis text. The
+  warning names the document and the request, never the match.
+- **Privacy.** A synopsis lists the people that a recording names, also
+  private persons, and every client that can search the corpus can read it.
+
 ### Fully local / no-egress setup
 
 The default quickstart (and `.env.example`) configures **cloud** providers, so a corpus is processed by third-party APIs (Mistral for embeddings/OCR/STT/generation, ElevenLabs for voice). If your data must **not leave the host** (data-residency / compliance / on-prem archives), configure every capability against endpoints you run — dir2mcp treats a self-hosted provider as first-class (SPEC §8.5) and needs no cloud key.

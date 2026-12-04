@@ -126,6 +126,9 @@ the reason. `dir2mcp down` stops the server; `up` resumes incrementally.
   Optional on-screen text from an OCR backend makes names, tickers and scores
   on the screen searchable (off by default; see
   [configuration](docs/configuration.md#shot-on-screen-text-mediaonscreen_text)).
+  An optional media synopsis from a text model lists the stories, people and
+  topics of each recording with their times (off by default; see
+  [configuration](docs/configuration.md#media-synopsis-mediasynopsis)).
 
 ## Connect a client
 

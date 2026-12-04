@@ -67,6 +67,10 @@ type providersDoc struct {
 		// is off until provider names a profile; it is never auto-selected.
 		Vision capBindingYAML `yaml:"vision"`
 		OCR    capBindingYAML `yaml:"ocr"`
+		// Synopsis is the media synopsis binding (SPEC §8.13.1): provider +
+		// model only, in the chat cell. An unset provider means the chat
+		// binding.
+		Synopsis capBindingYAML `yaml:"synopsis"`
 	} `yaml:"model"`
 	// declOrder is the order the profile names appear in the `providers:`
 	// mapping. yaml.v3 decodes the mapping into a Go map, which loses key

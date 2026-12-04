@@ -984,6 +984,19 @@ CREATE TABLE IF NOT EXISTS media_onscreen_text (
   FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS media_synopses (
+  doc_id INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  identity_hash TEXT NOT NULL,
+  input_hash TEXT NOT NULL,
+  request_index INTEGER NOT NULL,
+  parts INTEGER NOT NULL DEFAULT 1,
+  answer TEXT NOT NULL DEFAULT '',
+  created_unix INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (doc_id, content_hash, identity_hash, input_hash, request_index),
+  FOREIGN KEY (doc_id) REFERENCES documents(doc_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS mcp_sessions (
   session_id TEXT PRIMARY KEY,
   created_unix INTEGER NOT NULL,
@@ -3661,7 +3674,8 @@ func spanFromRowWith(kind string, start, end int, extraJSON string, withTimings 
 		return regionSpanFromRow(start, end, extraJSON)
 	case "document":
 		entities, event, sources, attributes := annotationFromExtraJSON(extraJSON)
-		return model.Span{Kind: "document", Entities: entities, Event: event, Sources: sources, Attributes: attributes}
+		return model.Span{Kind: "document", Entities: entities, Event: event, Sources: sources, Attributes: attributes,
+			Derivation: derivationFromExtraJSON(extraJSON)}
 	case "lines":
 		if start > 0 && end >= start {
 			return model.Span{Kind: "lines", StartLine: start, EndLine: end}
@@ -4778,15 +4792,18 @@ func timeSpanExtraJSON(span model.Span) (string, error) {
 }
 
 // documentSpanExtraJSON marshals the annotation fields of a "document" span
-// (an editorial annotation with whole-document scope, SPEC §7.11.4): entities,
-// event, sources and attributes, each only when present. A span with none
-// stores SQL NULL.
+// (an editorial annotation with whole-document scope, SPEC §7.11.4, or a
+// synopsis description chunk, SPEC §8.13.6): entities, event, sources,
+// attributes and derivation, each only when present. A span with none stores
+// SQL NULL.
 func documentSpanExtraJSON(span model.Span) (string, error) {
 	entities := model.NormalizeEntityIDs(span.Entities)
 	event := strings.TrimSpace(span.Event)
 	sources := model.NormalizeSources(span.Sources)
 	attributes := model.NormalizeAttributes(span.Attributes)
-	if len(entities) == 0 && event == "" && len(sources) == 0 && len(attributes) == 0 {
+	// Only "generated" is stored (df-005: absent means observed).
+	derivation, _ := model.NormalizeDerivation(span.Derivation)
+	if len(entities) == 0 && event == "" && len(sources) == 0 && len(attributes) == 0 && derivation == "" {
 		return "", nil
 	}
 	payload := struct {
@@ -4794,7 +4811,8 @@ func documentSpanExtraJSON(span model.Span) (string, error) {
 		Event      string            `json:"event,omitempty"`
 		Sources    []string          `json:"sources,omitempty"`
 		Attributes map[string]string `json:"attributes,omitempty"`
-	}{Entities: entities, Event: event, Sources: sources, Attributes: attributes}
+		Derivation string            `json:"derivation,omitempty"`
+	}{Entities: entities, Event: event, Sources: sources, Attributes: attributes, Derivation: derivation}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("marshal document span extra_json: %w", err)

@@ -41,10 +41,14 @@ func (s *Service) withEditorialEntities(query model.SearchQuery) model.SearchQue
 // FormatHitCitation is FormatCitation for a hit of the given rep_type. An
 // `editorial` hit renders as an editor annotation from its source (SPEC §9.3):
 // the base form of the span, then " › editor annotation (<source>, match
-// <score>)". The match part is left out when the span has no match_score. Any
-// other hit renders exactly as FormatCitation.
+// <score>)". The match part is left out when the span has no match_score. A
+// synopsis hit (SPEC §8.13) renders as the base form, then " › generated
+// synopsis". Any other hit renders exactly as FormatCitation.
 func FormatHitCitation(relPath, repType string, span model.Span) string {
 	base := FormatCitation(relPath, span)
+	if editorial.IsSynopsisRepType(repType) {
+		return strings.TrimSuffix(base, "]") + " › " + editorial.SynopsisCitationLabel + "]"
+	}
 	if !editorial.IsRepType(strings.TrimSpace(repType)) {
 		return base
 	}

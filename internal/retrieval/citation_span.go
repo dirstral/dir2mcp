@@ -87,9 +87,9 @@ func clampCitationTagSpans(answer string, citations []model.Citation) (string, i
 		block, inside := resolveTagToBlock(tag, shown)
 		// A tag inside a block of its own provenance stays as written. A tag
 		// whose provenance no shown block has is rewritten to the canonical
-		// form of the block it lands in (SPEC §9.3): an editorial hit is never
-		// cited as a transcript citation alone, and an editor annotation
-		// names the source that was shown.
+		// form of the block it lands in (SPEC §9.3): an editorial or synopsis
+		// hit is never cited as a transcript citation alone, and an editor
+		// annotation names the source that was shown.
 		if inside && sameProvenance {
 			return match
 		}
@@ -103,28 +103,55 @@ func clampCitationTagSpans(answer string, citations []model.Citation) (string, i
 }
 
 // narrowByProvenance keeps the shown blocks whose provenance the tag names. A
-// plain tag resolves to non-editorial blocks; an editor annotation tag (SPEC
-// §9.3) resolves to the editorial blocks of the source it names. exact is false
-// when no shown block has that provenance: the list then holds every block of
-// the document, and the caller rewrites the tag to the label of the block it
-// lands in.
+// plain tag resolves to blocks that are neither editorial nor synopsis; an
+// editor annotation tag (SPEC §9.3) resolves to the editorial blocks of the
+// source it names; a generated synopsis tag (SPEC §8.13) resolves to the
+// synopsis blocks. exact is false when no shown block has that provenance:
+// the list then holds every block of the document, and the caller rewrites
+// the tag to the label of the block it lands in.
 func narrowByProvenance(match string, shown []shownBlock) (blocks []shownBlock, exact bool) {
-	const marker = " › editor annotation ("
-	i := strings.Index(match, marker)
-	wantEditorial := i >= 0
+	const (
+		editorialMarker = " › editor annotation ("
+		synopsisMarker  = " › " + editorial.SynopsisCitationLabel + "]"
+	)
+	want := blockProvenancePlain
+	i := strings.Index(match, editorialMarker)
+	switch {
+	case i >= 0:
+		want = blockProvenanceEditorial
+	case strings.Contains(match, synopsisMarker):
+		want = blockProvenanceSynopsis
+	}
 	var out []shownBlock
 	for _, b := range shown {
-		if editorial.IsRepType(strings.TrimSpace(b.citation.RepType)) == wantEditorial {
+		if provenanceOf(b.citation.RepType) == want {
 			out = append(out, b)
 		}
 	}
-	if wantEditorial {
-		out = blocksOfSource(tagSourceName(match[i+len(marker):]), out)
+	if want == blockProvenanceEditorial {
+		out = blocksOfSource(tagSourceName(match[i+len(editorialMarker):]), out)
 	}
 	if len(out) == 0 {
 		return shown, false
 	}
 	return out, true
+}
+
+// The provenance of a shown block, as its citation label tells it.
+const (
+	blockProvenancePlain = iota
+	blockProvenanceEditorial
+	blockProvenanceSynopsis
+)
+
+func provenanceOf(repType string) int {
+	switch {
+	case editorial.IsSynopsisRepType(repType):
+		return blockProvenanceSynopsis
+	case editorial.IsRepType(strings.TrimSpace(repType)):
+		return blockProvenanceEditorial
+	}
+	return blockProvenancePlain
 }
 
 // tagSourceName reads the source name of an editor annotation label, the text
