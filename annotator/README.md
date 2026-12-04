@@ -398,7 +398,7 @@ The model is under the MIT License (Copyright (c) 2020 Shiqi Yu); the
 `LICENSE` file is in the same directory of the zoo.
 
 ```bash
-pip install -e '.[face-detect]'
+pip install -e '.[face-detect,shots]'  # shots: only for --shots below
 dirstral-annotate serve --news --shots --face-detector face_detection_yunet_2023mar.onnx --port 8765
 # or give the path in the environment:
 DIRSTRAL_ANNOTATOR_FACE_DETECTOR=/models/face_detection_yunet_2023mar.onnx dirstral-annotate serve --news
