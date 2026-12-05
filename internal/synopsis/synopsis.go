@@ -102,6 +102,14 @@ type Identity struct {
 	MaxInputChars     int    `json:"max_input_chars"`
 	MaxOutputTokens   int    `json:"max_output_tokens"`
 	IncludeCaptions   bool   `json:"include_captions"`
+	// ReasoningEffort and ReasoningTokens are the binding profile's
+	// chat_reasoning_effort and chat_reasoning_tokens (SPEC §8.1.11, §8.13.7).
+	// The allowance is a generator input because it changes the cap that is
+	// sent. Each is omitted when empty or 0, so the identity of a profile with
+	// neither key, and every identity recorded before spec 0.110.0, hashes as
+	// before.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	ReasoningTokens int    `json:"reasoning_tokens,omitempty"`
 }
 
 // NewIdentity builds the synopsis identity from the resolved binding and the
@@ -118,6 +126,8 @@ func NewIdentity(p provider.Profile, prompt, finalPrompt string, maxInputChars, 
 		MaxInputChars:     maxInputChars,
 		MaxOutputTokens:   maxOutputTokens,
 		IncludeCaptions:   includeCaptions,
+		ReasoningEffort:   strings.TrimSpace(p.ChatReasoningEffort),
+		ReasoningTokens:   max(p.ChatReasoningTokens, 0),
 	}
 }
 

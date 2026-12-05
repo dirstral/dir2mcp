@@ -44,6 +44,17 @@ type ContextualSpec struct {
 	// override verbatim). Folding the text in means an edited override re-embeds
 	// even without a prompt_version bump — a version tag alone cannot detect it.
 	Prompt string
+	// ReasoningEffort is the generator profile's chat_reasoning_effort (SPEC
+	// §8.1.11). It changes the generated text, so it is a generator input, but
+	// it joins the hash only when it is set: an empty value adds no field, so
+	// the token of a generator with no effort stays the token of earlier
+	// versions and no corpus re-embeds on upgrade.
+	ReasoningEffort string
+	// ReasoningTokens is the generator profile's chat_reasoning_tokens (SPEC
+	// §8.1.11): the allowance added to MaxTokens on the wire. It changes the
+	// cap that is sent, so it is a generator input too, and it joins the hash
+	// only when it is above 0, for the same reason as ReasoningEffort.
+	ReasoningTokens int
 }
 
 // ContextualIdentity renders spec as the opaque `ctx:<hash>` token used as the
@@ -63,6 +74,15 @@ func ContextualIdentity(spec ContextualSpec) string {
 		strconv.Itoa(spec.MaxTokens),
 		strings.TrimSpace(spec.PromptVersion),
 		spec.Prompt,
+	}
+	// Appended, never inserted, each only when set, in this fixed order (SPEC
+	// §8.1.4, §8.1.11). The name tags keep the fields from reading as more
+	// prompt text, and tell an effort-only token from an allowance-only one.
+	if effort := strings.TrimSpace(spec.ReasoningEffort); effort != "" {
+		fields = append(fields, "reasoning_effort="+effort)
+	}
+	if spec.ReasoningTokens > 0 {
+		fields = append(fields, "reasoning_tokens="+strconv.Itoa(spec.ReasoningTokens))
 	}
 	sum := sha256.Sum256([]byte(strings.Join(fields, "\x00")))
 	return embedContextualPrefix + hex.EncodeToString(sum[:])

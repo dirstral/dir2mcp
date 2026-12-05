@@ -45,5 +45,12 @@ func (c *Client) GenerateWithImages(ctx context.Context, prompt string, images [
 		url := "data:" + model.VisionMIME(img.MIME) + ";base64," + base64.StdEncoding.EncodeToString(img.Data)
 		parts = append(parts, visionPart{Type: "image_url", ImageURL: &visionImageURL{URL: url}})
 	}
-	return c.complete(ctx, visionModel, parts, 0)
+	out, err := c.complete(ctx, visionModel, parts, 0)
+	if err != nil {
+		return "", err
+	}
+	if out.noContent {
+		return "", errNoContent()
+	}
+	return out.text, nil
 }

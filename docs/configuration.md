@@ -1725,6 +1725,88 @@ stt_provider: whisper
       route_retry_after: 24h
   ```
 
+### Reasoning models: thinking effort and answer budget
+
+A reasoning model (a "thinking" model) can write reasoning before its answer.
+Behind an OpenAI-compatible endpoint, those reasoning tokens count against the
+cap of the completion. When the reasoning uses the whole cap, the answer is
+empty. A step with a short cap then fails on every call: HyDE writes its
+hypothetical answer in 256 tokens and falls back to the raw query. A long
+`ask` answer can also come back empty, and `ask` then prints its extractive
+fallback.
+
+Three optional keys on a `kind: openai` profile control this (SPEC §8.1.11):
+
+| Key | Default | Effect |
+|---|---|---|
+| `chat_reasoning_effort` | unset | dir2mcp sends this value as `reasoning_effort` on every chat completion of the profile. Unset: dir2mcp does not send the field. |
+| `chat_max_tokens` | `4096` | The budget of a completion that has no cap of its own (for example the `ask` answer). |
+| `chat_reasoning_tokens` | `0` | An allowance for the reasoning. dir2mcp adds it to the cap of every chat completion of the profile. |
+
+First find the effort values that your server accepts. Servers accept
+different values, and dir2mcp sends the value as you write it. When a value
+turns the reasoning off (often `none`), set it. The caps then work as before:
+
+```yaml
+providers:
+  thinker:                        # an OpenAI-compatible endpoint
+    kind: openai
+    base_url: http://127.0.0.1:8000/v1
+    chat_model: my-reasoning-model
+    chat_reasoning_effort: none
+model:
+  chat:
+    provider: thinker
+```
+
+When the server can only reduce the reasoning (for example `low`), set that
+effort and an allowance. With `chat_reasoning_tokens: 4096`, the HyDE cap is
+4352 and the `ask` cap is 8192:
+
+```yaml
+providers:
+  thinker:
+    kind: openai
+    base_url: http://127.0.0.1:8000/v1
+    chat_model: my-reasoning-model
+    chat_reasoning_effort: low
+    chat_reasoning_tokens: 4096
+model:
+  chat:
+    provider: thinker
+```
+
+- **Scope.** The keys apply to every chat completion of the profile: the `ask`
+  answer, HyDE, contextual retrieval, summaries, translation, and the synopsis
+  when `model.synopsis.provider` names the profile. They do not apply to
+  `vision`. They have no environment variable and no flag.
+- **No key, no change.** With none of the keys set, a request is the same as in
+  earlier versions.
+- **Set the allowance only for a model that reasons.** On another model, the
+  allowance lets an answer run past the cap of its step.
+- **A server that refuses the field or the value.** When the server answers
+  HTTP 400 and names `reasoning_effort`, dir2mcp sends the request again
+  without the field. It does not send that value to that endpoint and model
+  again until the process restarts, and it logs one warning that names the
+  profile and the value. Another value on the same endpoint and model is still
+  sent. A 400 that does not name the field stays an error: change the value.
+- **A budget that ran out.** When the cap runs out before any answer text, the
+  error names the cap that dir2mcp sent and the two keys to change. It never
+  shows the reasoning text.
+- **Validation.** Each of these is `CONFIG_INVALID`, and the message names the
+  profile and the key: a key on a profile whose kind is not `openai`; an empty
+  effort; an effort that is not 1 to 32 characters from `A`-`Z`, `a`-`z`,
+  `0`-`9`, `_` and `-`; a `chat_max_tokens` or a `chat_reasoning_tokens`
+  that is not a YAML integer (`1.5`, `"4096"`, a list); a `chat_max_tokens`
+  less than 1; a negative `chat_reasoning_tokens`. An integer effort (`50`) is
+  the same as `"50"`.
+- **Re-embedding.** `chat_reasoning_effort` changes the text that the model
+  writes, and `chat_reasoning_tokens` changes the cap that dir2mcp sends. When
+  contextual retrieval uses the profile, a new effort or a new allowance
+  changes the embed identity and the corpus re-embeds. A new effort or a new
+  allowance also asks for each synopsis again. Setting neither key changes no
+  identity. `chat_max_tokens` never causes a re-embed.
+
 ### Late chunking with a self-hosted TEI server (`kind: tei`)
 
 Late chunking (spec §8.1.9) embeds a whole document once through a long-context model, then mean-pools each chunk's token vectors, so every chunk vector carries document context. It needs an embedder that returns **token-level** embeddings with offsets. The only kind that does is `tei`: a self-hosted [Hugging Face Text Embeddings Inference](https://github.com/huggingface/text-embeddings-inference) server on its **native** surface (`/embed`, `/embed_all`, `/tokenize`, `/info`). A `kind: openai` profile pointed at the same server keeps working but returns pooled vectors only, so it cannot serve this mode.
@@ -1938,6 +2020,7 @@ An optional **recency time-decay** boosts newer content for dated corpora (news,
 
 - **Default off**: behavior is unchanged unless you enable it. Enabling it adds one generation call per search to produce the hypothetical answer.
 - **Graceful degradation**: a generation failure (or no configured generator) falls back to the raw query — HyDE is an optimization, never a hard dependency.
+- **Reasoning models**: HyDE caps its hypothetical answer at 256 tokens. A reasoning model can spend all of them on reasoning. Set the effort or a reasoning allowance on the chat profile: see [Reasoning models: thinking effort and answer budget](#reasoning-models-thinking-effort-and-answer-budget).
 - **Modes**:
   - `fuse` (default): RRF-fuses the hypothetical-document hits with the raw-query hits.
   - `replace`: retrieves with the hypothetical-document embedding alone.

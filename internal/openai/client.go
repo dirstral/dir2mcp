@@ -30,10 +30,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -56,8 +59,8 @@ const (
 	// for RAG answer synthesis and annotate JSON (a tighter cap silently
 	// truncated long answers and could corrupt annotate JSON → ANNOTATE_FAILED);
 	// short-output callers pass a per-call cap via GenerateWithMaxTokens instead
-	// of lowering this. Operators on very slow backends can lower it via
-	// Client.GenerationMaxTokens.
+	// of lowering this. An operator sets it per profile with chat_max_tokens
+	// (SPEC §8.1.11), which reaches Client.GenerationMaxTokens.
 	defaultGenerationMaxTokens = 4096
 	defaultMaxRetries          = 3
 	defaultInitialBackoff      = 250 * time.Millisecond
@@ -90,10 +93,29 @@ type Client struct {
 	MaxBackoff        time.Duration
 	BatchSize         int
 	GenerationTimeout time.Duration
-	// GenerationMaxTokens caps a single chat completion (max_tokens). <= 0
-	// falls back to defaultGenerationMaxTokens; it is never sent unbounded.
-	// See issue #500.
+	// GenerationMaxTokens caps a single chat completion (max_tokens) that has
+	// no per-call cap. <= 0 falls back to defaultGenerationMaxTokens; it is
+	// never sent unbounded. See issue #500. It is the profile's
+	// chat_max_tokens (SPEC §8.1.11).
 	GenerationMaxTokens int
+	// ReasoningEffort is the profile's chat_reasoning_effort (SPEC §8.1.11).
+	// When non-empty, every chat completion sends it verbatim as
+	// reasoning_effort, until the endpoint refuses the parameter by name for
+	// the model and this value (see effortRefusals). Empty: the field is not
+	// sent, so the request is unchanged.
+	ReasoningEffort string
+	// ReasoningTokens is the profile's chat_reasoning_tokens (SPEC §8.1.11):
+	// an allowance for a reasoning model's hidden reasoning, added to the cap
+	// of every completion, the per-call caps of GenerateWithMaxTokens
+	// included. <= 0 adds nothing.
+	ReasoningTokens int
+	// ProfileName names the provider profile in the refusal warning and in
+	// the budget error, so an operator knows which profile to change. Empty
+	// is allowed (a client built outside the provider factory).
+	ProfileName string
+	// Warnf receives the one warning that a refused reasoning_effort gives.
+	// nil logs with the standard logger.
+	Warnf func(format string, args ...any)
 
 	// capName remembers which spelling of the completion cap this endpoint
 	// accepts (issue #958). Zero value is capModern, so a fresh client tries the
@@ -345,6 +367,10 @@ type generateRequest struct {
 	Messages            []generateMessage `json:"messages"`
 	MaxCompletionTokens int               `json:"max_completion_tokens,omitempty"`
 	MaxTokens           int               `json:"max_tokens,omitempty"`
+	// ReasoningEffort is sent only when the profile sets chat_reasoning_effort
+	// (SPEC §8.1.11) and the endpoint has not refused it for the model. With
+	// omitempty an unset effort leaves the body byte-for-byte as before.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	// Temperature is pinned to 0 rather than left to the provider default so a
 	// derived representation is REPRODUCIBLE: the same transcript translated
 	// twice yields the same text. Left to the server, a local OpenAI-compatible
@@ -360,9 +386,39 @@ type generateResponse struct {
 	Choices []struct {
 		Message struct {
 			Content json.RawMessage `json:"content"`
+			// Reasoning and ReasoningContent are the fields in which an
+			// OpenAI-compatible server returns a reasoning model's hidden
+			// reasoning. They are read only to tell whether one is present,
+			// for the budget error (SPEC §8.1.11); the text is never kept,
+			// logged or returned.
+			Reasoning        json.RawMessage `json:"reasoning"`
+			ReasoningContent json.RawMessage `json:"reasoning_content"`
 		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage usage.OpenAIUsage `json:"usage"`
+}
+
+// completion is the decoded first choice of one chat completion.
+type completion struct {
+	// text is the trimmed answer text; it can be empty.
+	text string
+	// noContent reports a message whose content was null or missing, which
+	// is not the same as an empty string: the caller decides what it means.
+	noContent bool
+	// finishReason is the choice's finish_reason ("stop", "length", ...).
+	finishReason string
+	// hasReasoning reports that the message carried a reasoning field.
+	hasReasoning bool
+	// capSent is the completion cap the request carried, the reasoning
+	// allowance included.
+	capSent int
+}
+
+// errNoContent is the error of a message with a null or missing content. It
+// holds no answer, so it must not read as an empty one.
+func errNoContent() error {
+	return &model.ProviderError{Code: "OPENAI_FAILED", Message: "malformed generation response: the message has no content", Retryable: false, StatusCode: http.StatusOK}
 }
 
 // Generate implements model.Generator via {base}/chat/completions. It uses
@@ -390,21 +446,62 @@ func (c *Client) generate(ctx context.Context, prompt string, maxTokensOverride 
 	if chatModel == "" {
 		chatModel = DefaultChatModel
 	}
-	text, err := c.complete(ctx, chatModel, prompt, maxTokensOverride)
+	out, err := c.complete(ctx, chatModel, prompt, maxTokensOverride)
 	if err != nil {
 		return "", err
 	}
-	if text == "" {
+	if out.text != "" {
+		return out.text, nil
+	}
+	switch {
+	case out.finishReason == "length":
+		return "", c.budgetExhaustedError(out)
+	case out.noContent:
+		return "", errNoContent()
+	default:
 		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "generation response had empty content", Retryable: false, StatusCode: http.StatusOK}
 	}
-	return text, nil
+}
+
+// budgetExhaustedError is the error of a completion that ran out of its cap
+// before any answer text (SPEC §8.1.11): typically a reasoning model spent the
+// whole cap on hidden reasoning. The code stays OPENAI_FAILED and it is not
+// retryable, because the same request runs out again. The message names the
+// cap that was sent and the two profile keys that fix it, and says whether the
+// response carried reasoning. It never carries the reasoning text.
+func (c *Client) budgetExhaustedError(out completion) error {
+	why := ""
+	if out.hasReasoning {
+		why = "; the response carries reasoning, so the model spent the budget on reasoning"
+	}
+	where := "the chat provider profile"
+	if name := strings.TrimSpace(c.ProfileName); name != "" {
+		where = fmt.Sprintf("provider profile %q", name)
+	}
+	msg := fmt.Sprintf("generation response had empty content: the output budget of %d tokens ran out before any answer text (finish_reason=length)%s. "+
+		"Set chat_reasoning_effort (a value that the server accepts, for example none or low) or chat_reasoning_tokens (an allowance added to every cap) on %s (SPEC §8.1.11)",
+		out.capSent, why, where)
+	return &model.ProviderError{Code: "OPENAI_FAILED", Message: msg, Retryable: false, StatusCode: http.StatusOK}
+}
+
+// withAllowance adds the reasoning allowance (SPEC §8.1.11) to a cap. The sum
+// saturates at math.MaxInt32, the largest cap an OpenAI-compatible server is
+// sure to parse, instead of overflowing.
+func withAllowance(capTokens, allowance int) int {
+	if allowance <= 0 {
+		return capTokens
+	}
+	if capTokens > math.MaxInt32-allowance {
+		return math.MaxInt32
+	}
+	return capTokens + allowance
 }
 
 // complete sends one user message with content (a prompt string or vision
 // parts) to {base}/chat/completions, with the client's retries and the
-// parameter fallbacks. It returns the trimmed text of the first choice, which
-// can be empty: the caller decides if an empty answer is an error.
-func (c *Client) complete(ctx context.Context, chatModel string, content any, maxTokensOverride int) (string, error) {
+// parameter fallbacks. It returns the decoded first choice, whose text can be
+// empty: the caller decides if an empty answer is an error.
+func (c *Client) complete(ctx context.Context, chatModel string, content any, maxTokensOverride int) (completion, error) {
 	maxRetries := c.MaxRetries
 	if maxRetries < 0 {
 		maxRetries = 0
@@ -414,7 +511,9 @@ func (c *Client) complete(ctx context.Context, chatModel string, content any, ma
 		timeout = defaultGenerationTimeout
 	}
 	// Per-call override wins when positive; otherwise fall back to the client
-	// default, then the package default. The value sent is always > 0.
+	// default, then the package default. The value sent is always > 0. The
+	// reasoning allowance is then added to whichever cap applies (SPEC
+	// §8.1.11), so a per-call cap such as HyDE's also gets room to reason.
 	maxTokens := maxTokensOverride
 	if maxTokens <= 0 {
 		maxTokens = c.GenerationMaxTokens
@@ -422,48 +521,57 @@ func (c *Client) complete(ctx context.Context, chatModel string, content any, ma
 	if maxTokens <= 0 {
 		maxTokens = defaultGenerationMaxTokens
 	}
+	maxTokens = withAllowance(maxTokens, c.ReasoningTokens)
 
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
 			if err := c.wait(ctx, c.backoffForAttempt(attempt-1)); err != nil {
-				return "", err
+				return completion{}, err
 			}
 		}
-		text, err := c.generateOnce(ctx, chatModel, content, maxTokens, timeout)
-		text, err = c.retryRefusedParams(ctx, chatModel, content, maxTokens, timeout, text, err)
+		out, err := c.generateOnce(ctx, chatModel, content, maxTokens, timeout)
+		out, err = c.retryRefusedParams(ctx, chatModel, content, maxTokens, timeout, out, err)
 		if err == nil {
-			return text, nil
+			return out, nil
 		}
 		lastErr = err
 		var pErr *model.ProviderError
 		if errors.As(err, &pErr) && !pErr.Retryable {
-			return "", err
+			return completion{}, err
 		}
 	}
-	return "", lastErr
+	return completion{}, lastErr
 }
 
 // retryRefusedParams turns a 400 that refuses one of the client's own request
-// parameters BY NAME into one retry without it, remembering the refusal for
-// the client's life so each probe is spent once per client, not once per
-// request. Two parameters can be refused: the modern completion-cap spelling
-// (an OpenAI-compatible server that predates the rename, #958) and the pinned
-// temperature (some hosted reasoning models). A server reports one refusal per
-// response, in whichever order it validates, so the loop keeps applying
-// fallbacks while the current error names a parameter whose fallback is still
-// untried; an endpoint that refuses both gets an answer after two probes
-// whichever it rejects first. Each fallback runs at most once per call, so the
-// loop always ends. Any other error, and the last retry's own error, pass
-// through unchanged into the caller's retryability check.
-func (c *Client) retryRefusedParams(ctx context.Context, chatModel string, content any, maxTokens int, timeout time.Duration, text string, err error) (string, error) {
-	triedCap, triedTemperature := false, false
+// parameters BY NAME into one retry without it, remembering the refusal so
+// each probe is spent once, not once per request. Three parameters can be
+// refused: the modern completion-cap spelling (an OpenAI-compatible server
+// that predates the rename, #958), the pinned temperature (some hosted
+// reasoning models) and the profile's reasoning_effort (a server that does not
+// know the field, SPEC §8.1.11). A server reports one refusal per response, in
+// whichever order it validates, so the loop keeps applying fallbacks while the
+// current error names a parameter whose fallback is still untried; an endpoint
+// that refuses all of them gets an answer after one probe for each, whichever
+// it rejects first. Each fallback runs at most once per call, so the loop
+// always ends. Any other error, and the last retry's own error, pass through
+// unchanged into the caller's retryability check.
+func (c *Client) retryRefusedParams(ctx context.Context, chatModel string, content any, maxTokens int, timeout time.Duration, out completion, err error) (completion, error) {
+	triedCap, triedTemperature, triedEffort := false, false, false
 	for err != nil {
 		switch {
 		case !triedCap && unsupportedCapParam(err, capModern):
 			triedCap = true
 			c.capName.Store(int32(capLegacy))
-			text, err = c.generateOnceWithCapName(ctx, chatModel, content, maxTokens, timeout, capLegacy)
+			out, err = c.generateOnceWithCapName(ctx, chatModel, content, maxTokens, timeout, capLegacy)
+		case !triedEffort && c.sendsReasoningEffort() && providerhttp.RefusesParam(err, "reasoning_effort"):
+			// Decided on this request's error, as for temperature below. The
+			// retry reads the refusal when it builds its body, so it goes out
+			// without the field whoever recorded the refusal first.
+			triedEffort = true
+			c.recordEffortRefusal(chatModel)
+			out, err = c.generateOnce(ctx, chatModel, content, maxTokens, timeout)
 		case !triedTemperature && providerhttp.RefusesParam(err, "temperature"):
 			// Decided on THIS request's error, not on the flag: a concurrent worker
 			// can record the refusal between this request's send and this check, and
@@ -473,15 +581,72 @@ func (c *Client) retryRefusedParams(ctx context.Context, chatModel string, conte
 			// whoever stored the refusal first.
 			triedTemperature = true
 			c.temperatureRefused.Record(chatModel)
-			text, err = c.generateOnce(ctx, chatModel, content, maxTokens, timeout)
+			out, err = c.generateOnce(ctx, chatModel, content, maxTokens, timeout)
 		default:
-			return text, err
+			return out, err
 		}
 	}
-	return text, err
+	return out, err
 }
 
-func (c *Client) generateOnce(ctx context.Context, chatModel string, content any, maxTokens int, timeout time.Duration) (string, error) {
+// effortRefusals remembers, for the whole process, each endpoint, model and
+// value for which a server refused reasoning_effort by name (SPEC §8.1.11). A
+// server can refuse the field or only one value, so the value is part of the
+// key: another profile with another value on the same endpoint and model still
+// sends its own. It is process-wide, not per client, because some callers
+// build a fresh client for each request (the annotate tool does), and the spec
+// asks for one probe and one warning per endpoint, model and value, not one
+// per request. The map value is unused.
+var effortRefusals sync.Map
+
+func effortRefusalKey(baseURL, chatModel, effort string) string {
+	return strings.TrimRight(strings.TrimSpace(baseURL), "/") + "\x00" + strings.TrimSpace(chatModel) + "\x00" + effort
+}
+
+// sendsReasoningEffort reports whether the client is configured to send
+// reasoning_effort at all.
+func (c *Client) sendsReasoningEffort() bool {
+	return c.ReasoningEffort != ""
+}
+
+// effortFor returns the reasoning_effort to send for chatModel: the configured
+// value, or "" when none is configured or this endpoint refused that value for
+// the model.
+func (c *Client) effortFor(chatModel string) string {
+	if !c.sendsReasoningEffort() {
+		return ""
+	}
+	if _, refused := effortRefusals.Load(effortRefusalKey(c.BaseURL, chatModel, c.ReasoningEffort)); refused {
+		return ""
+	}
+	return c.ReasoningEffort
+}
+
+// recordEffortRefusal remembers that the endpoint refused the configured
+// reasoning_effort for chatModel. The first record for an endpoint, model and
+// value logs the one warning; a later one, from a concurrent worker or another
+// client, is silent. The warning names the profile, the parameter, the value
+// and the model. It never carries the error body, because a server can echo
+// request content in it.
+func (c *Client) recordEffortRefusal(chatModel string) {
+	if _, loaded := effortRefusals.LoadOrStore(effortRefusalKey(c.BaseURL, chatModel, c.ReasoningEffort), struct{}{}); loaded {
+		return
+	}
+	warnf := c.Warnf
+	if warnf == nil {
+		warnf = log.Printf
+	}
+	profile := strings.TrimSpace(c.ProfileName)
+	if profile == "" {
+		profile = "(unnamed)"
+	}
+	warnf("warning: provider profile %q: the server refused the parameter reasoning_effort (value %q) for model %q; "+
+		"chat completions with this value to this endpoint and model go without it for the rest of the run. "+
+		"Check the chat_reasoning_effort values that the server accepts (SPEC §8.1.11)",
+		profile, c.ReasoningEffort, chatModel)
+}
+
+func (c *Client) generateOnce(ctx context.Context, chatModel string, content any, maxTokens int, timeout time.Duration) (completion, error) {
 	return c.generateOnceWithCapName(ctx, chatModel, content, maxTokens, timeout, c.completionCap())
 }
 
@@ -513,10 +678,11 @@ func unsupportedCapParam(err error, sent completionCapName) bool {
 	return providerhttp.RefusesParam(err, name)
 }
 
-func (c *Client) generateOnceWithCapName(ctx context.Context, chatModel string, content any, maxTokens int, timeout time.Duration, cap completionCapName) (string, error) {
+func (c *Client) generateOnceWithCapName(ctx context.Context, chatModel string, content any, maxTokens int, timeout time.Duration, cap completionCapName) (completion, error) {
 	req := generateRequest{
-		Model:    chatModel,
-		Messages: []generateMessage{{Role: "user", Content: content}},
+		Model:           chatModel,
+		Messages:        []generateMessage{{Role: "user", Content: content}},
+		ReasoningEffort: c.effortFor(chatModel),
 	}
 	if cap == capLegacy {
 		req.MaxTokens = maxTokens
@@ -529,43 +695,65 @@ func (c *Client) generateOnceWithCapName(ctx context.Context, chatModel string, 
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
-		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "failed to marshal generation request", Retryable: false, Cause: err}
+		return completion{}, &model.ProviderError{Code: "OPENAI_FAILED", Message: "failed to marshal generation request", Retryable: false, Cause: err}
 	}
 	resp, err := c.doJSON(ctx, "/chat/completions", body, timeout)
 	if err != nil {
-		return "", err
+		return completion{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", httpError(resp)
+		return completion{}, httpError(resp)
 	}
 
 	raw, err := providerhttp.ReadLimitedJSONBody(resp, "OPENAI_FAILED")
 	if err != nil {
-		return "", err
+		return completion{}, err
 	}
 	var parsed generateResponse
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "failed to decode generation response", Retryable: false, StatusCode: resp.StatusCode, Cause: err}
+		return completion{}, &model.ProviderError{Code: "OPENAI_FAILED", Message: "failed to decode generation response", Retryable: false, StatusCode: resp.StatusCode, Cause: err}
 	}
 	if !parsed.Usage.Empty() {
 		usage.Report(ctx, usage.StageGenerate, parsed.Usage.ToUsage())
 	}
 	if len(parsed.Choices) == 0 {
-		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "generation response had no choices", Retryable: false, StatusCode: resp.StatusCode}
+		return completion{}, &model.ProviderError{Code: "OPENAI_FAILED", Message: "generation response had no choices", Retryable: false, StatusCode: resp.StatusCode}
 	}
-	text, err := contentToText(parsed.Choices[0].Message.Content)
+	choice := parsed.Choices[0]
+	out := completion{
+		finishReason: strings.TrimSpace(choice.FinishReason),
+		hasReasoning: rawHasValue(choice.Message.Reasoning) || rawHasValue(choice.Message.ReasoningContent),
+		capSent:      maxTokens,
+	}
+	if rawContent := bytes.TrimSpace(choice.Message.Content); len(rawContent) == 0 || string(rawContent) == "null" {
+		// Null or missing, not an empty string: an empty string is an empty
+		// answer and goes through contentToText as before.
+		out.noContent = true
+		return out, nil
+	}
+	text, err := contentToText(choice.Message.Content)
 	if err != nil {
-		return "", &model.ProviderError{Code: "OPENAI_FAILED", Message: "malformed generation response: " + err.Error(), Retryable: false, StatusCode: resp.StatusCode}
+		return completion{}, &model.ProviderError{Code: "OPENAI_FAILED", Message: "malformed generation response: " + err.Error(), Retryable: false, StatusCode: resp.StatusCode}
 	}
-	return strings.TrimSpace(text), nil
+	out.text = strings.TrimSpace(text)
+	return out, nil
+}
+
+// rawHasValue reports whether a JSON field is present and not null or an
+// empty string. It looks at the bytes only, so a reasoning field is detected
+// without decoding its text.
+func rawHasValue(raw json.RawMessage) bool {
+	v := strings.TrimSpace(string(raw))
+	return v != "" && v != "null" && v != `""`
 }
 
 // contentToText accepts either a plain string content or the OpenAI
 // structured content array ([{"type":"text","text":"..."}]) and returns
 // the concatenated text. A missing or null content, or a content of any
 // other shape, is an error: it holds no answer, so it must not read as an
-// empty one.
+// empty one. (generateOnceWithCapName reports a null or missing content
+// before it calls this, so the caller can tell it from a budget that ran out.)
 func contentToText(raw json.RawMessage) (string, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return "", errors.New("the message has no content")

@@ -6495,6 +6495,9 @@ func (c *Config) Validate() error {
 		c.validateProviderKinds,
 		// After validateProviderKinds, so a bad kind fails with its own cause.
 		c.validateVision,
+		// SPEC §8.1.11: the chat request keys of a kind openai profile. After
+		// validateProviderKinds, because the rule depends on the kind.
+		c.validateChatRequestKeys,
 		c.validateMediaVariants,
 		// Before the media gates: validateMediaTranslate/validateMediaDiarize
 		// resolve the STT profile, so an unrecognized stt.provider must fail here
