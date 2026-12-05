@@ -78,12 +78,56 @@ func (e *reasoningEffortYAML) problem() string {
 	return ""
 }
 
-// intOrZero dereferences an optional integer key; absent is 0.
-func intOrZero(v *int) int {
-	if v == nil {
+// tokenCountYAML is the raw value of chat_max_tokens or chat_reasoning_tokens:
+// the scalar text and its YAML tag, for the same reason as reasoningEffortYAML.
+// Decoded straight into an int, yaml.v3 truncates a float (an allowance of
+// -0.5 became 0 and passed the check against negative values; a cap of 1.5
+// became 1), and it fails the whole file on a list or a bool with a decode
+// error that names neither the profile nor the key. A YAML null leaves the
+// pointer field nil, which is the same as an absent key.
+type tokenCountYAML struct {
+	tag   string
+	value string
+	n     int
+	ok    bool // a YAML integer that fits an int
+}
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (t *tokenCountYAML) UnmarshalYAML(n *yaml.Node) error {
+	t.tag = n.ShortTag()
+	t.value, t.n, t.ok = "", 0, false
+	if n.Kind != yaml.ScalarNode {
+		return nil
+	}
+	t.value = n.Value
+	if t.tag == "!!int" {
+		var i int
+		if err := n.Decode(&i); err == nil {
+			t.n, t.ok = i, true
+		}
+	}
+	return nil
+}
+
+// count returns the value, or 0 when the key is absent or the value is not an
+// integer. Validation rejects every value that is not an integer at load.
+func (t *tokenCountYAML) count() int {
+	if t == nil || !t.ok {
 		return 0
 	}
-	return *v
+	return t.n
+}
+
+// problem returns why the value is not an integer, or "" when it is one. The
+// range check is the caller's, because each key has its own lower bound.
+func (t *tokenCountYAML) problem() string {
+	switch {
+	case t.tag != "!!int":
+		return fmt.Sprintf("must be an integer, not a YAML %s value", strings.TrimPrefix(t.tag, "!!"))
+	case !t.ok:
+		return fmt.Sprintf("%q is out of range", t.value)
+	}
+	return ""
 }
 
 // mergeChatRequestKeys overlays the chat request keys of a user profile onto
@@ -114,6 +158,8 @@ func hasChatRequestKeys(p providerProfileYAML) bool {
 //     them, so the key would be inert);
 //   - a chat_reasoning_effort that is empty, is not a token, or is a YAML
 //     value other than a string or an integer;
+//   - a chat_max_tokens or a chat_reasoning_tokens that is not a YAML integer
+//     (a float such as 1.5, a quoted number, a list, a bool);
 //   - a chat_max_tokens less than 1;
 //   - a chat_reasoning_tokens less than 0.
 //
@@ -156,15 +202,25 @@ func validateChatRequestProfile(name string, kind provider.Kind, p providerProfi
 			return fmt.Errorf("CONFIG_INVALID: provider profile %q: chat_reasoning_effort %s (SPEC §8.1.11)", name, why)
 		}
 	}
-	if p.ChatMaxTokens != nil && *p.ChatMaxTokens < 1 {
-		return fmt.Errorf(
-			"CONFIG_INVALID: provider profile %q: chat_max_tokens must be at least 1, got %d; remove the key for the default of 4096 (SPEC §8.1.11)",
-			name, *p.ChatMaxTokens)
+	if p.ChatMaxTokens != nil {
+		if why := p.ChatMaxTokens.problem(); why != "" {
+			return fmt.Errorf("CONFIG_INVALID: provider profile %q: chat_max_tokens %s (SPEC §8.1.11)", name, why)
+		}
+		if p.ChatMaxTokens.n < 1 {
+			return fmt.Errorf(
+				"CONFIG_INVALID: provider profile %q: chat_max_tokens must be at least 1, got %d; remove the key for the default of 4096 (SPEC §8.1.11)",
+				name, p.ChatMaxTokens.n)
+		}
 	}
-	if p.ChatReasoningTokens != nil && *p.ChatReasoningTokens < 0 {
-		return fmt.Errorf(
-			"CONFIG_INVALID: provider profile %q: chat_reasoning_tokens must not be negative, got %d (SPEC §8.1.11)",
-			name, *p.ChatReasoningTokens)
+	if p.ChatReasoningTokens != nil {
+		if why := p.ChatReasoningTokens.problem(); why != "" {
+			return fmt.Errorf("CONFIG_INVALID: provider profile %q: chat_reasoning_tokens %s (SPEC §8.1.11)", name, why)
+		}
+		if p.ChatReasoningTokens.n < 0 {
+			return fmt.Errorf(
+				"CONFIG_INVALID: provider profile %q: chat_reasoning_tokens must not be negative, got %d (SPEC §8.1.11)",
+				name, p.ChatReasoningTokens.n)
+		}
 	}
 	return nil
 }

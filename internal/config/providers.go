@@ -49,10 +49,12 @@ type providerProfileYAML struct {
 	// ChatReasoningEffort, ChatMaxTokens and ChatReasoningTokens are the
 	// optional chat request keys of a kind openai profile (SPEC §8.1.11).
 	// Pointers keep "absent" apart from a value that validation must see (an
-	// empty effort, a zero budget); see chat_request.go.
+	// empty effort, a zero budget). Each keeps its raw YAML value, so a value
+	// of the wrong type is a CONFIG_INVALID that names the profile and the
+	// key; see chat_request.go.
 	ChatReasoningEffort *reasoningEffortYAML `yaml:"chat_reasoning_effort"`
-	ChatMaxTokens       *int                 `yaml:"chat_max_tokens"`
-	ChatReasoningTokens *int                 `yaml:"chat_reasoning_tokens"`
+	ChatMaxTokens       *tokenCountYAML      `yaml:"chat_max_tokens"`
+	ChatReasoningTokens *tokenCountYAML      `yaml:"chat_reasoning_tokens"`
 }
 
 type capBindingYAML struct {
@@ -895,8 +897,8 @@ func toProfiles(merged map[string]providerProfileYAML, getenv func(string) strin
 			// SPEC §8.1.11. Validation (validateChatRequestKeys) rejects a bad
 			// value at load, so a running daemon sees only valid values.
 			ChatReasoningEffort: p.ChatReasoningEffort.token(),
-			ChatMaxTokens:       intOrZero(p.ChatMaxTokens),
-			ChatReasoningTokens: intOrZero(p.ChatReasoningTokens),
+			ChatMaxTokens:       p.ChatMaxTokens.count(),
+			ChatReasoningTokens: p.ChatReasoningTokens.count(),
 		}
 	}
 	return out

@@ -1796,8 +1796,10 @@ model:
 - **Validation.** Each of these is `CONFIG_INVALID`, and the message names the
   profile and the key: a key on a profile whose kind is not `openai`; an empty
   effort; an effort that is not 1 to 32 characters from `A`-`Z`, `a`-`z`,
-  `0`-`9`, `_` and `-`; a `chat_max_tokens` less than 1; a negative
-  `chat_reasoning_tokens`. An integer effort (`50`) is the same as `"50"`.
+  `0`-`9`, `_` and `-`; a `chat_max_tokens` or a `chat_reasoning_tokens`
+  that is not a YAML integer (`1.5`, `"4096"`, a list); a `chat_max_tokens`
+  less than 1; a negative `chat_reasoning_tokens`. An integer effort (`50`) is
+  the same as `"50"`.
 - **Re-embedding.** `chat_reasoning_effort` changes the text that the model
   writes, and `chat_reasoning_tokens` changes the cap that dir2mcp sends. When
   contextual retrieval uses the profile, a new effort or a new allowance

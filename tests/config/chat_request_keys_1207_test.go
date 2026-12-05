@@ -133,6 +133,22 @@ func TestChatRequestKeys1207_Invalid(t *testing.T) {
 			[]string{`"thinker"`, "chat_max_tokens", "at least 1"}},
 		{"reasoning tokens negative", thinkerYAML("    chat_reasoning_tokens: -1\n"),
 			[]string{`"thinker"`, "chat_reasoning_tokens", "negative"}},
+		// A token count is a YAML integer. Decoded straight into an int, yaml.v3
+		// truncated a float (-0.5 became 0 and passed the negative check), and a
+		// list or a bool failed the load with a decode error that named neither
+		// the profile nor the key.
+		{"max tokens fraction", thinkerYAML("    chat_max_tokens: 1.5\n"),
+			[]string{`"thinker"`, "chat_max_tokens", "integer", "float"}},
+		{"reasoning tokens negative fraction", thinkerYAML("    chat_reasoning_tokens: -0.5\n"),
+			[]string{`"thinker"`, "chat_reasoning_tokens", "integer", "float"}},
+		{"max tokens list", thinkerYAML("    chat_max_tokens: [8192]\n"),
+			[]string{`"thinker"`, "chat_max_tokens", "integer", "seq"}},
+		{"reasoning tokens bool", thinkerYAML("    chat_reasoning_tokens: false\n"),
+			[]string{`"thinker"`, "chat_reasoning_tokens", "integer", "bool"}},
+		{"max tokens quoted", thinkerYAML("    chat_max_tokens: \"4096\"\n"),
+			[]string{`"thinker"`, "chat_max_tokens", "integer", "str"}},
+		{"reasoning tokens out of range", thinkerYAML("    chat_reasoning_tokens: 18446744073709551615\n"),
+			[]string{`"thinker"`, "chat_reasoning_tokens", "out of range"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := captionsLoad(t, tc.body)
@@ -157,6 +173,33 @@ func TestChatRequestKeys1207_ZeroAllowanceValid(t *testing.T) {
 	clearVisionKeys(t)
 	if _, err := captionsLoad(t, thinkerYAML("    chat_reasoning_tokens: 0\n")); err != nil {
 		t.Fatalf("chat_reasoning_tokens 0 must be valid: %v", err)
+	}
+}
+
+// The integer edges stay valid: a cap of 1 and an allowance of 0. A YAML null
+// is the same as an absent key, and a hex integer is its value.
+func TestChatRequestKeys1207_TokenCountScalarForms(t *testing.T) {
+	clearVisionKeys(t)
+	for _, tc := range []struct {
+		name, keys         string
+		wantMax, wantAllow int
+	}{
+		{"cap of one", "    chat_max_tokens: 1\n", 1, 0},
+		{"allowance of zero", "    chat_reasoning_tokens: 0\n", 0, 0},
+		{"null cap", "    chat_max_tokens: null\n", 0, 0},
+		{"tilde allowance", "    chat_reasoning_tokens: ~\n", 0, 0},
+		{"hex allowance", "    chat_reasoning_tokens: 0x400\n", 0, 1024},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := captionsLoad(t, thinkerYAML(tc.keys))
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			p := chatKeysProfile(t, cfg, "thinker")
+			if p.ChatMaxTokens != tc.wantMax || p.ChatReasoningTokens != tc.wantAllow {
+				t.Fatalf("max %d allowance %d, want %d and %d", p.ChatMaxTokens, p.ChatReasoningTokens, tc.wantMax, tc.wantAllow)
+			}
+		})
 	}
 }
 
