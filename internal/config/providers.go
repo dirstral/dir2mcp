@@ -46,6 +46,13 @@ type providerProfileYAML struct {
 	TTSModel      string                   `yaml:"tts_model"`
 	TTSVoice      string                   `yaml:"tts_voice"`
 	RerankModel   string                   `yaml:"rerank_model"`
+	// ChatReasoningEffort, ChatMaxTokens and ChatReasoningTokens are the
+	// optional chat request keys of a kind openai profile (SPEC §8.1.11).
+	// Pointers keep "absent" apart from a value that validation must see (an
+	// empty effort, a zero budget); see chat_request.go.
+	ChatReasoningEffort *reasoningEffortYAML `yaml:"chat_reasoning_effort"`
+	ChatMaxTokens       *int                 `yaml:"chat_max_tokens"`
+	ChatReasoningTokens *int                 `yaml:"chat_reasoning_tokens"`
 }
 
 type capBindingYAML struct {
@@ -794,6 +801,7 @@ func mergeProfiles(base, user map[string]providerProfileYAML, declOrder []string
 		if up.EmbedCodeDim != 0 {
 			base.EmbedCodeDim = up.EmbedCodeDim
 		}
+		mergeChatRequestKeys(&base, up)
 		// STTLanguages (declared STT coverage, #566) is a slice: a non-empty
 		// override replaces the built-in's set wholesale; an omitted/empty one
 		// leaves the base intact (matching the "unset => open/unknown" contract).
@@ -884,6 +892,11 @@ func toProfiles(merged map[string]providerProfileYAML, getenv func(string) strin
 			TTSModel:       p.TTSModel,
 			TTSVoice:       p.TTSVoice,
 			RerankModel:    p.RerankModel,
+			// SPEC §8.1.11. Validation (validateChatRequestKeys) rejects a bad
+			// value at load, so a running daemon sees only valid values.
+			ChatReasoningEffort: p.ChatReasoningEffort.token(),
+			ChatMaxTokens:       intOrZero(p.ChatMaxTokens),
+			ChatReasoningTokens: intOrZero(p.ChatReasoningTokens),
 		}
 	}
 	return out

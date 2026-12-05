@@ -723,6 +723,8 @@ type synopsisMeta struct {
 	MaxInputChars      int      `json:"max_input_chars"`
 	MaxOutputTokens    int      `json:"max_output_tokens"`
 	IncludeCaptions    bool     `json:"include_captions"`
+	ReasoningEffort    string   `json:"reasoning_effort,omitempty"` // SPEC §8.1.11, only when set
+	ReasoningTokens    int      `json:"reasoning_tokens,omitempty"` // SPEC §8.1.11, only when above 0
 	ContentHash        string   `json:"content_hash"`
 	InputSHA256        string   `json:"input_sha256"`
 	Parts              int      `json:"parts"`
@@ -812,6 +814,8 @@ func (r *synopsisRun) meta(plan *synopsisPlan, rec synopsis.Record, counts synop
 		MaxInputChars:     r.identity.MaxInputChars,
 		MaxOutputTokens:   r.identity.MaxOutputTokens,
 		IncludeCaptions:   r.identity.IncludeCaptions,
+		ReasoningEffort:   r.identity.ReasoningEffort,
+		ReasoningTokens:   r.identity.ReasoningTokens,
 		ContentHash:       plan.doc.ContentHash,
 		InputSHA256:       plan.inputHash,
 		Parts:             len(plan.parts),

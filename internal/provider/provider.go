@@ -241,6 +241,16 @@ type Profile struct {
 	// (SPEC 8.1.4), so a change is reindex-bound.
 	EmbedMultimodal string
 	ChatModel       string
+	// ChatReasoningEffort, ChatMaxTokens and ChatReasoningTokens are the
+	// optional chat request keys of a kind openai profile (SPEC §8.1.11).
+	// ChatReasoningEffort is sent verbatim as reasoning_effort on every chat
+	// completion; "" means the field is not sent. ChatMaxTokens is the budget
+	// of a completion with no cap of its own; 0 means the client default
+	// (4096). ChatReasoningTokens is an allowance added to every cap; 0 adds
+	// nothing. With all three at their zero value a request is unchanged.
+	ChatReasoningEffort string
+	ChatMaxTokens       int
+	ChatReasoningTokens int
 	// VisionModel is the profile's default model for image input (SPEC
 	// §8.1.10). No built-in profile sets it: a chat model is not assumed to
 	// read images.

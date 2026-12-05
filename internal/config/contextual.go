@@ -232,6 +232,10 @@ func (cfg Config) ContextualBinding() ContextualBinding {
 		MaxTokens:     binding.MaxTokens,
 		PromptVersion: binding.PromptVersion,
 		Prompt:        prompt,
+		// SPEC §8.1.11: the effort joins the token only when it is set, the
+		// allowance only when it is above 0.
+		ReasoningEffort: prof.ChatReasoningEffort,
+		ReasoningTokens: prof.ChatReasoningTokens,
 	})
 	return binding
 }

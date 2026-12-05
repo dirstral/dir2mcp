@@ -235,6 +235,7 @@ func Generator(p provider.Profile) (model.Generator, error) {
 		if p.ChatModel != "" {
 			c.DefaultChatModel = p.ChatModel
 		}
+		applyChatRequestKeys(c, p)
 		return c, nil
 	case provider.KindGemini:
 		c := gemini.NewClient(p.BaseURL, p.APIKey)
@@ -256,6 +257,22 @@ func Generator(p provider.Profile) (model.Generator, error) {
 		return c, nil
 	default:
 		return nil, unsupported(p, provider.CapChat)
+	}
+}
+
+// applyChatRequestKeys carries the chat request keys of a kind openai profile
+// onto its chat client (SPEC §8.1.11): the reasoning effort, the default
+// budget and the reasoning allowance, plus the profile name for the refusal
+// warning and the budget error. A zero value leaves the client default, so a
+// profile with no key builds a client that sends what it sent before.
+func applyChatRequestKeys(c *openai.Client, p provider.Profile) {
+	c.ProfileName = p.Name
+	c.ReasoningEffort = p.ChatReasoningEffort
+	if p.ChatMaxTokens > 0 {
+		c.GenerationMaxTokens = p.ChatMaxTokens
+	}
+	if p.ChatReasoningTokens > 0 {
+		c.ReasoningTokens = p.ChatReasoningTokens
 	}
 }
 
