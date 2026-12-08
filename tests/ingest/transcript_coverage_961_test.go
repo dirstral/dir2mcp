@@ -343,8 +343,18 @@ func TestWindowedSTT_CoverageSurvivesTheTranscriptCache(t *testing.T) {
 // windows fail, giving a transcript that covers roughly a third of the recording.
 func partialFloorService(t *testing.T, root string, st model.Store, minCoverage float64, action string) (*ingest.Service, *appstate.IndexingState, *syncBuffer) {
 	t.Helper()
+	return partialFloorServiceWith(t, root, st, minCoverage, action, nil)
+}
+
+// partialFloorServiceWith is partialFloorService with a hook that adjusts the
+// config before the service is built.
+func partialFloorServiceWith(t *testing.T, root string, st model.Store, minCoverage float64, action string, adjust func(*config.Config)) (*ingest.Service, *appstate.IndexingState, *syncBuffer) {
+	t.Helper()
 	const totalMS = 30 * 60 * 1000
 	cfg := config.Config{RootDir: root, StateDir: testutil.TempDir(t), STTProvider: "off"}
+	if adjust != nil {
+		adjust(&cfg)
+	}
 	svc := mustNewIngestService(t, cfg, st)
 	state := appstate.NewIndexingState(appstate.ModeIncremental)
 	svc.SetIndexingState(state)
@@ -710,7 +720,13 @@ func TestPartialTranscriptFloor_SkipNeverRetiresASidecarTranscript(t *testing.T)
 
 	// Not a forced reindex: --force deliberately retires stale sidecar transcripts
 	// so STT can replace them (§8.6.4), which is a different rule from this one.
-	svc, _, _ := partialFloorService(t, root, st, 0.9, "skip")
+	// Sidecar ingestion is off, as for an operator who turned it off after an
+	// earlier scan ingested this sidecar: with it on, the scan would find no
+	// sidecar file here and retire the transcript under the 0.111.0 §8.6.4 rule
+	// (#1211) before STT runs, and the refusal would never see it.
+	svc, _, _ := partialFloorServiceWith(t, root, st, 0.9, "skip", func(cfg *config.Config) {
+		cfg.MediaSidecarsDisabled = true
+	})
 	f := ingest.DiscoveredFile{RelPath: "long.mp3", SizeBytes: 10, MTimeUnix: time.Now().Unix()}
 	if err := svc.ProcessDocument(ctx, f, nil, false); err != nil {
 		t.Fatalf("ProcessDocument: %v", err)

@@ -3,13 +3,16 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/dirstral/dir2mcp/internal/model"
+	"github.com/dirstral/dir2mcp/internal/store"
 	"github.com/dirstral/dir2mcp/internal/subtitle"
 	"golang.org/x/text/language"
 )
@@ -599,12 +602,21 @@ func (s *Service) sidecarFingerprint(ctx context.Context, relPath, docType strin
 // wrong (§8.6.6/§8.6.7). A parse failure for one sidecar is logged and skipped;
 // remaining sidecars (and, if none parse, STT) still proceed.
 func (s *Service) ingestSidecarTranscripts(ctx context.Context, doc model.Document) (bool, error) {
+	written, err := s.ingestSidecarTranscriptSet(ctx, doc)
+	return len(written) > 0, err
+}
+
+// ingestSidecarTranscriptSet is ingestSidecarTranscripts that returns the set of
+// transcript rep_types it wrote, so the caller can retire the sidecar
+// transcripts an earlier scan wrote that no sidecar yields now (SPEC §8.6.4,
+// #1211). On an error the set holds the rep_types written before it.
+func (s *Service) ingestSidecarTranscriptSet(ctx context.Context, doc model.Document) (map[string]struct{}, error) {
 	if !s.sidecarsEnabled() || !isSidecarMediaType(doc.DocType) {
-		return false, nil
+		return nil, nil
 	}
 	groups := s.collectSidecarCues(ctx, doc)
 	if len(groups) == 0 {
-		return false, nil
+		return nil, nil
 	}
 	langs := make([]string, 0, len(groups))
 	for lang := range groups {
@@ -654,22 +666,92 @@ func (s *Service) ingestSidecarTranscripts(ctx context.Context, doc model.Docume
 	// that are chunked and embedded. On a match the document is already withheld
 	// and nothing below runs.
 	if s.screenDerivedSecrets(ctx, doc, derivedKindSidecar, allText.String()) {
-		return false, nil
+		return nil, nil
 	}
 
-	ingested := false
+	written := make(map[string]struct{}, len(perLang))
 	for _, lang := range langs {
 		segments, ok := perLang[lang]
 		if !ok {
 			continue
 		}
 		if err := s.persistSidecarTranscript(ctx, doc, lang, groups[lang], segments); err != nil {
-			return ingested, err
+			return written, err
 		}
 		s.addRepresentations(1)
-		ingested = true
+		written[TranscriptRepType(strings.TrimSpace(lang))] = struct{}{}
 	}
-	return ingested, nil
+	return written, nil
+}
+
+// retireVanishedSidecarTranscripts applies SPEC §8.6.4 (spec 0.111.0, #1211): a
+// sidecar transcript lasts only as long as its sidecar. It runs when the scan
+// derives the document's transcript again (a removed sidecar changes the
+// content_hash, §7.6). Every live transcript an earlier scan ingested from a
+// sidecar whose rep_type is not in written (the rep_types the sidecars of THIS
+// scan produced) is retired with its chunks, and the summaries derived from it
+// go with it (§8.6.7).
+//
+// Without it a removed sidecar's cues stayed searchable: the transcript was
+// retired only under --force, and the no-speech retirement leaves sidecar
+// transcripts alone on purpose (refusedTranscriptRep). A silent video whose
+// hallucinated captions were removed was then recorded no_speech and still
+// answered search with the deleted cues. A store without the list and retire
+// capabilities keeps the earlier behavior.
+//
+// With sidecar ingestion off (media.sidecars.enabled: false) the scan does not
+// look for sidecars, so it cannot tell that one is gone, and nothing is retired.
+func (s *Service) retireVanishedSidecarTranscripts(ctx context.Context, doc model.Document, written map[string]struct{}) error {
+	if !s.sidecarsEnabled() || !isSidecarMediaType(doc.DocType) {
+		return nil
+	}
+	lister, listOK := s.store.(activeRepresentationLister)
+	retirer, retireOK := s.store.(representationRetirer)
+	if !listOK || !retireOK {
+		return nil
+	}
+	reps, err := lister.ActiveRepresentations(ctx, doc.RelPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// A document with nothing stored yet has nothing to retire.
+			return nil
+		}
+		return fmt.Errorf("list representations for %s: %w", doc.RelPath, err)
+	}
+	var ids []int64
+	for _, rep := range reps {
+		if _, kept := written[rep.RepType]; kept {
+			continue
+		}
+		if isSidecarTranscriptRep(rep) {
+			ids = append(ids, rep.RepID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	ids = append(ids, summariesOfRepresentations(reps, ids)...)
+	retired, err := retirer.SoftDeleteRepresentations(ctx, doc.RelPath, ids)
+	if err != nil {
+		return fmt.Errorf("retire %d sidecar transcript representation(s) of %s: %w", len(ids), doc.RelPath, err)
+	}
+	s.getLogger().Printf("retired %d representation(s) of %s: the sidecar transcript's sidecar is gone (SPEC §8.6.4)", retired, doc.RelPath)
+	return nil
+}
+
+// isSidecarTranscriptRep reports whether rep is a transcript ingested from a
+// sidecar: a "transcript" or "transcript-<lang>" rep_type whose meta_json
+// records source=sidecar. A meta that does not parse is not treated as one, so
+// an STT transcript is never retired by this rule.
+func isSidecarTranscriptRep(rep store.RepresentationRow) bool {
+	if rep.RepType != RepTypeTranscript && !strings.HasPrefix(rep.RepType, RepTypeTranscript+"-") {
+		return false
+	}
+	var meta transcriptMeta
+	if err := json.Unmarshal([]byte(rep.MetaJSON), &meta); err != nil {
+		return false
+	}
+	return strings.TrimSpace(meta.Source) == sidecarSource
 }
 
 // sidecarSegments turns one language's sorted sidecar cues into the transcript
