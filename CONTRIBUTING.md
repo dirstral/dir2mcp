@@ -48,6 +48,7 @@ make fmt     # format the tree in place (the gate only reports, it never rewrite
 make cyclo                    # the gocyclo -over 15 gate that CI runs (gocyclo v0.6.0)
 make lint                     # golangci-lint; part of make check
 make benchmark                # the large-corpus retrieval benchmark
+go test -run '^$' -bench BenchmarkBM25TopSpans ./tests/store  # SQLite search over 100,000 chunks
 make bench-e2e                # the end-to-end answer and citation benchmark (bench/README.md)
 make build-elevenlabs-bridge  # the ElevenLabs bridge wrapper binary
 make demo                     # record assets/demo.gif again (needs vhs and a local Ollama)
