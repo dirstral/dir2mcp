@@ -138,6 +138,10 @@ def ask_all(client, questions, k):
             "is_error": bool(r.get("isError")),
             "error_text": text_of(r)[:500] if r.get("isError") else None,
             "answer": sc.get("answer", ""),
+            # Keep null when the server omitted these fields. Older result
+            # files have neither key because the runner discarded both.
+            "answer_source": sc.get("answer_source"),
+            "answer_source_reason": sc.get("answer_source_reason"),
             "citations": sc.get("citations") or [],
             "evidence": sc.get("evidence"),
             "hits": len(sc.get("hits") or []),

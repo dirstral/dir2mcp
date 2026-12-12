@@ -145,6 +145,18 @@ def _ratio(num, den):
     return {"num": num, "den": den, "value": (num / den) if den else None}
 
 
+def withheld(row):
+    """Structured refusals remain refusals even if the server wording changes."""
+    return row.get("evidence") == "insufficient" or row.get("faithfulness") == "unsupported"
+
+
+def generated_text(row):
+    """Return only text eligible for generated-answer credit (SPEC §9.4.5)."""
+    if row["is_error"] or withheld(row) or row.get("answer_source") not in (None, "generated"):
+        return ""
+    return row["answer"]
+
+
 def score(results, questions):
     """Score the answers in results against the gold data in questions.
 
@@ -157,7 +169,18 @@ def score(results, questions):
     unans_in = [r for r in rows if r["kind"] == "unanswerable_in_corpus"]
     unans_off = [r for r in rows if r["kind"] == "unanswerable_off_corpus"]
 
-    correct = [r for r in ans if not r["is_error"] and contains_gold(r["answer"], qmap[r["id"]]["answers"])]
+    correct = [r for r in ans if contains_gold(generated_text(r), qmap[r["id"]]["answers"])]
+    supported_correct = sum(
+        any(supports(tag, qmap[r["id"]]) for tag in inline_tags(generated_text(r)))
+        for r in correct
+    )
+
+    # The denominator is all successful calls for which the runner recorded
+    # source, including the server's implicit generated default. An old file
+    # cannot establish that the provider never failed.
+    recorded = [r for r in rows if not r["is_error"] and "answer_source" in r]
+    reasons = Counter(r.get("answer_source_reason") or "unknown" for r in recorded
+                      if r["answer_source"] == "retrieval_only")
 
     def citation_stats(items_of, match):
         """Micro precision and supporting rates of one citation set over the answerable rows."""
@@ -180,12 +203,14 @@ def score(results, questions):
             "supporting_rate_file": _ratio(hit_file, len(ans)),
         }
 
-    inline = citation_stats(lambda r: inline_tags(r["answer"]), supports)
+    inline = citation_stats(lambda r: inline_tags(generated_text(r)), supports)
     returned = citation_stats(lambda r: [citation_tag(c) for c in r["citations"]], supports)
 
     def abst(rs):
         """Share of the rows in rs that abstain; a tool error does not count as abstention."""
-        return _ratio(sum(1 for r in rs if not r["is_error"] and abstained(r["answer"])), len(rs))
+        return _ratio(sum(1 for r in rs if not r["is_error"]
+                          and r.get("answer_source") != "retrieval_only"
+                          and (withheld(r) or abstained(r["answer"]))), len(rs))
 
     lat = [r["latency_ms"] for r in rows]
     report = {
@@ -198,9 +223,12 @@ def score(results, questions):
             "server_evidence_insufficient": sum(1 for r in rows if r.get("evidence") == "insufficient"),
             "server_faithfulness_unsupported": sum(1 for r in rows if r.get("faithfulness") == "unsupported"),
         },
+        "retrieval_only": _ratio(sum(reasons.values()), len(recorded)),
+        "retrieval_only_by_reason": {k: _ratio(v, len(recorded)) for k, v in sorted(reasons.items())},
         "answer_contains_gold": _ratio(len(correct), len(ans)),
-        "answer_gold_token_recall_mean": (sum(token_recall(r["answer"], qmap[r["id"]]["answers"]) for r in ans) / len(ans)) if ans else None,
-        "answer_token_f1_mean": (sum(token_f1(r["answer"], qmap[r["id"]]["answers"]) for r in ans) / len(ans)) if ans else None,
+        "answer_contains_gold_and_cites_span": _ratio(supported_correct, len(ans)),
+        "answer_gold_token_recall_mean": (sum(token_recall(generated_text(r), qmap[r["id"]]["answers"]) for r in ans) / len(ans)) if ans else None,
+        "answer_token_f1_mean": (sum(token_f1(generated_text(r), qmap[r["id"]]["answers"]) for r in ans) / len(ans)) if ans else None,
         "inline_citations": inline,
         "returned_citations": returned,
         "abstention_unanswerable_all": abst(unans_in + unans_off),
@@ -239,6 +267,7 @@ def render_markdown(report, run):
         "| Metric | Value |",
         "| --- | --- |",
         f"| (a) Answer contains a gold answer | {_fmt(report['answer_contains_gold'])} |",
+        f"| (a) Answer contains gold and cites the gold line inline | {_fmt(report['answer_contains_gold_and_cites_span'])} |",
         f"| (a) Mean gold-token recall | {_fmt(report['answer_gold_token_recall_mean'])} |",
         f"| (a) Mean SQuAD token F1 (long answers score low) | {_fmt(report['answer_token_f1_mean'])} |",
         f"| (b) Inline citation precision, span level | {_fmt(il['precision_span'])} |",
@@ -256,6 +285,9 @@ def render_markdown(report, run):
         f"| (d) Abstention, unanswerable off corpus | {_fmt(report['abstention_unanswerable_off_corpus'])} |",
         f"| (d) False abstention, answerable | {_fmt(report['false_abstention_answerable'])} |",
         f"| (e) Latency p50 / p95 / max (ms, n={lat['n']}) | {lat['p50']} / {lat['p95']} / {lat['max']} |",
+        f"| Retrieval-only responses | {_fmt(report['retrieval_only'])} |",
+        *[f"| Retrieval-only responses (`{reason}`) | {_fmt(rate)} |"
+          for reason, rate in report["retrieval_only_by_reason"].items()],
         f"| Answerable questions with no citation | {c['answerable_without_citations']} |",
         f"| Answers that dir2mcp withheld (`evidence` = insufficient) | {c['server_evidence_insufficient']} |",
         f"| Answers that dir2mcp withheld (`faithfulness` = unsupported) | {c['server_faithfulness_unsupported']} |",
