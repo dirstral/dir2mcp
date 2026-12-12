@@ -232,6 +232,7 @@ func TestRepoSplitBoundary_InternalCLIFileOwnership(t *testing.T) {
 		"service_test.go":                        {},
 		"status.go":                              {},
 		"status_coverage_test.go":                {},
+		"status_skipped.go":                      {},
 		"style.go":                               {},
 		"support_bundle.go":                      {},
 		"support_bundle_internal_test.go":        {},
