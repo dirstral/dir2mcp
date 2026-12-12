@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dirstral/dir2mcp/internal/model"
 	"github.com/dirstral/dir2mcp/internal/protocol"
 )
 
@@ -461,6 +462,25 @@ func withRemoteK(args map[string]interface{}, k int) {
 	}
 }
 
+// The JSON decoder gives us float64 values. Use an invalid coordinate
+// for missing or fractional fields so a missing start_ms never means zero.
+func remoteCitationSpan(fields map[string]interface{}) model.Span {
+	coord := func(name string) int {
+		n, ok := fields[name].(float64)
+		if !ok || n < 0 || float64(int(n)) != n {
+			return -1
+		}
+		return int(n)
+	}
+	kind, _ := fields["kind"].(string)
+	return model.Span{
+		Kind: kind, Page: coord("page"),
+		StartLine: coord("start_line"), EndLine: coord("end_line"),
+		StartMS: coord("start_ms"), EndMS: coord("end_ms"),
+		Region: &model.RegionSpan{StartPage: coord("start_page"), EndPage: coord("end_page")},
+	}
+}
+
 func (a *App) runAskRemote(ctx context.Context, global globalOptions, opts askOptions, client *remoteMCPClient) int {
 	args := map[string]interface{}{
 		"question":    opts.question,
@@ -507,12 +527,8 @@ func (a *App) runAskRemote(ctx context.Context, global globalOptions, opts askOp
 			}
 			relPath, _ := citation["rel_path"].(string)
 			chunkID, _ := citation["chunk_id"].(float64)
-			spanText := "?"
-			if span, ok := citation["span"].(map[string]interface{}); ok {
-				startLine, _ := span["start_line"].(float64)
-				endLine, _ := span["end_line"].(float64)
-				spanText = fmt.Sprintf("L%d-L%d", int64(startLine), int64(endLine))
-			}
+			span, _ := citation["span"].(map[string]interface{})
+			spanText := formatSpan(remoteCitationSpan(span))
 			writef(a.stdout, "  %s %s  %s\n",
 				s.Brand.Render(fmt.Sprintf("[%d]", i+1)),
 				s.Accent.Render(relPath),

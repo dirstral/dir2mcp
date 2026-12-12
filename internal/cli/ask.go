@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/dirstral/dir2mcp/internal/config"
+	"github.com/dirstral/dir2mcp/internal/mcp"
 	"github.com/dirstral/dir2mcp/internal/model"
 	"github.com/dirstral/dir2mcp/internal/provider"
 )
@@ -142,13 +143,7 @@ func (a *App) runAskSearchOnly(ctx context.Context, global globalOptions, questi
 		if ic, err := retriever.IndexingComplete(ctx); err == nil {
 			indexingComplete = ic
 		}
-		payload := map[string]interface{}{
-			"question":          question,
-			"answer":            "",
-			"citations":         []interface{}{},
-			"hits":              serializeHits(hits),
-			"indexing_complete": indexingComplete,
-		}
+		payload := mcp.BuildAskStructuredContent(model.AskResult{Question: question, Hits: hits, IndexingComplete: indexingComplete})
 		if err := emitJSON(a.stdout, payload); err != nil {
 			writeCLIError(a.stderr, true, exitGeneric, fmt.Sprintf("encode ask json: %v", err))
 			return exitGeneric
@@ -175,13 +170,7 @@ func (a *App) runAskSearchOnly(ctx context.Context, global globalOptions, questi
 
 func (a *App) renderAskResult(global globalOptions, askResult model.AskResult) int {
 	if global.jsonOutput {
-		payload := map[string]interface{}{
-			"question":          askResult.Question,
-			"answer":            askResult.Answer,
-			"citations":         serializeCitations(askResult.Citations),
-			"hits":              serializeHits(askResult.Hits),
-			"indexing_complete": askResult.IndexingComplete,
-		}
+		payload := mcp.BuildAskStructuredContent(askResult)
 		if err := emitJSON(a.stdout, payload); err != nil {
 			writeCLIError(a.stderr, true, exitGeneric, fmt.Sprintf("encode ask json: %v", err))
 			return exitGeneric
