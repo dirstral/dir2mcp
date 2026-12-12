@@ -115,6 +115,7 @@ test-release-tools:
 # Unit tests for the end-to-end benchmark scorer (bench/). No network, no daemon.
 test-bench:
 	cd bench && python3 -m unittest discover -p 'test_*.py'
+	cd bench && python3 -m unittest discover -s ../tests/bench -p 'test_*.py'
 
 conformance:
 	go test ./tests/conformance/...
