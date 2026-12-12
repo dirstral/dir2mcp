@@ -2,12 +2,14 @@ package cli
 
 import (
 	"context"
+	"encoding/base64"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/dirstral/dir2mcp/internal/config"
 	"github.com/dirstral/dir2mcp/internal/model"
@@ -25,16 +27,24 @@ func parseSkippedOptions(args []string) (skippedOptions, error) {
 	fs.SetOutput(io.Discard)
 	skipped := fs.Bool("skipped", false, "list stored skipped paths and reasons")
 	fs.StringVar(&opts.reason, "reason", "", "only show skips with this reason")
-	fs.StringVar(&opts.after, "after", "", "continue after this relative path")
+	cursor := fs.String("after", "", "continue from the previous page cursor")
 	fs.IntVar(&opts.limit, "limit", 100, "maximum paths per page (1-1000)")
 	if err := fs.Parse(args); err != nil {
 		return opts, err
 	}
 	if !*skipped || fs.NArg() != 0 {
-		return opts, fmt.Errorf("usage: dir2mcp status --skipped [--reason REASON] [--limit N] [--after PATH]")
+		return opts, fmt.Errorf("usage: dir2mcp status --skipped [--reason REASON] [--limit N] [--after CURSOR]")
 	}
 	if opts.limit < 1 || opts.limit > 1000 {
 		return opts, fmt.Errorf("--limit must be between 1 and 1000")
+	}
+	if *cursor != "" {
+		value, ok := strings.CutPrefix(*cursor, skippedCursorPrefix)
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(value)
+		if !ok || err != nil || len(raw) == 0 || strings.ContainsAny(value, "\r\n") {
+			return opts, fmt.Errorf("invalid --after cursor, use the continuation value from the previous page")
+		}
+		opts.after = string(raw)
 	}
 	opts.reason = strings.TrimSpace(opts.reason)
 	return opts, nil
@@ -67,11 +77,7 @@ func (a *App) runSkippedStatus(ctx context.Context, global globalOptions, cfg co
 		writeCLIError(a.stderr, global.jsonOutput, exitGeneric, fmt.Sprintf("list skipped paths: %v", err))
 		return exitGeneric
 	}
-	page := skippedPage{Files: files}
-	if len(files) > opts.limit {
-		page.Files = files[:opts.limit]
-		page.NextAfter = page.Files[opts.limit-1].RelPath
-	}
+	page := newSkippedPage(files, opts.limit)
 	if err := page.render(a.stdout, global); err != nil {
 		writeCLIError(a.stderr, global.jsonOutput, exitGeneric, fmt.Sprintf("write skipped paths: %v", err))
 		return exitGeneric
@@ -79,9 +85,36 @@ func (a *App) runSkippedStatus(ctx context.Context, global globalOptions, cfg co
 	return exitSuccess
 }
 
+// Cursor bytes must survive both JSON's UTF-8 conversion and shell parsing.
+const skippedCursorPrefix = "v1."
+
+type skippedFile struct {
+	model.SkipSample
+	PathBytes []byte `json:"rel_path_base64,omitempty"`
+}
+
 type skippedPage struct {
-	Files     []model.SkipSample `json:"files"`
-	NextAfter string             `json:"next_after,omitempty"`
+	Files     []skippedFile `json:"files"`
+	NextAfter string        `json:"next_after,omitempty"`
+}
+
+func newSkippedPage(files []model.SkipSample, limit int) skippedPage {
+	var page skippedPage
+	if len(files) > limit {
+		files = files[:limit]
+		last := files[limit-1].RelPath
+		page.NextAfter = skippedCursorPrefix + base64.RawURLEncoding.EncodeToString([]byte(last))
+	}
+	page.Files = make([]skippedFile, len(files))
+	for i, file := range files {
+		page.Files[i].SkipSample = file
+		// JSON replaces invalid bytes with U+FFFD. Include the exact path
+		// as well when the display string alone would be lossy.
+		if !utf8.ValidString(file.RelPath) {
+			page.Files[i].PathBytes = []byte(file.RelPath)
+		}
+	}
+	return page
 }
 
 func (p skippedPage) render(out io.Writer, global globalOptions) error {
@@ -101,7 +134,7 @@ func (p skippedPage) render(out io.Writer, global globalOptions) error {
 		}
 	}
 	if p.NextAfter != "" {
-		_, err := fmt.Fprintf(out, "More results. Last path for --after is %q.\n", p.NextAfter)
+		_, err := fmt.Fprintf(out, "More results. Continue with --after %s\n", p.NextAfter)
 		return err
 	}
 	return nil

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -14,7 +15,7 @@ import (
 	"github.com/dirstral/dir2mcp/internal/store"
 )
 
-func seedSkippedFiles(t *testing.T) string {
+func seedSkippedFiles(t *testing.T, paths ...string) string {
 	t.Helper()
 	dir := t.TempDir()
 	st := store.NewSQLiteStore(filepath.Join(dir, "meta.sqlite"))
@@ -30,6 +31,12 @@ func seedSkippedFiles(t *testing.T) string {
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if len(paths) > 0 {
+		for _, path := range paths {
+			add(path, "skipped", "unsupported_format", false)
+		}
+		return dir
 	}
 	for i := 11; i >= 0; i-- {
 		add(fmt.Sprintf("files/part %02d.odt", i), "skipped", "unsupported_format", false)
@@ -94,7 +101,7 @@ func TestStatusSkippedFilteredPages(t *testing.T) {
 			}
 		}
 		after = page.Next
-		if (i < 2 && after != page.Files[3].RelPath) || (i == 2 && after != "") {
+		if (i < 2 && after == "") || (i == 2 && after != "") {
 			t.Fatalf("bad cursor for page %d: %s", i, out)
 		}
 	}
@@ -121,6 +128,9 @@ func TestStatusSkippedNeedsMetadataAndValidArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"--skipped", "--limit", "0"},
 		{"--skipped", "--limit", "1001"},
+		{"--skipped", "--after", "malformed!"},
+		{"--skipped", "--after", "v1."},
+		{"--skipped", "--after", "v1.!!"},
 		{"--reason", "unknown"},
 		{"--skipped", "extra"},
 	} {
@@ -150,5 +160,50 @@ func TestStatusSkippedPreservesBoundedSummary(t *testing.T) {
 	summary := result.Snapshot.Indexing.Summary
 	if len(summary.Samples) != 10 || summary.Categories["unsupported_format"] != 12 {
 		t.Fatalf("expected ten samples and all skips counted, got %+v", summary)
+	}
+}
+
+// Unix paths need not be valid UTF-8. These are stored names, so this test
+// also runs on hosts where some of them cannot be created on disk.
+func TestStatusSkippedCursorRoundTripsPathBytes(t *testing.T) {
+	paths := []string{"a\ttab.bin", "a\nnewline.bin", "bad\xff.bin", "z.bin"}
+	dir := seedSkippedFiles(t, paths...)
+	safe := regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	after := ""
+	for i, path := range paths {
+		args := []string{"--skipped", "--limit", "1", "--after=" + after}
+		rc, out, errs := skippedStatus(t, dir, append(args, "--json")...)
+		var page struct {
+			Files []struct {
+				Path string `json:"rel_path"`
+				Raw  []byte `json:"rel_path_base64"`
+			} `json:"files"`
+			Next string `json:"next_after"`
+		}
+		if err := json.Unmarshal([]byte(out), &page); err != nil || rc != 0 || len(page.Files) != 1 {
+			t.Fatalf("page %d: exit %d: %v, output=%q stderr=%q", i, rc, err, out, errs)
+		}
+		file := page.Files[0]
+		got := file.Path
+		if file.Raw != nil {
+			got = string(file.Raw)
+		}
+		if got != path {
+			t.Errorf("page %d: got %q, want %q", i, got, path)
+		}
+		if i == len(paths)-1 {
+			if page.Next != "" {
+				t.Errorf("unexpected final cursor %q", page.Next)
+			}
+			break
+		}
+		rc, out, errs = skippedStatus(t, dir, args...)
+		if rc != 0 || !safe.MatchString(page.Next) || !strings.Contains(out, "--after "+page.Next+"\n") {
+			t.Errorf("continuation %q must be reusable in a shell, stdout=%q stderr=%q", page.Next, out, errs)
+		}
+		if !strings.Contains(out, fmt.Sprintf("%q", path)) {
+			t.Errorf("expected quoted filename %q in %q", path, out)
+		}
+		after = page.Next
 	}
 }

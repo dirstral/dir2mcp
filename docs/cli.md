@@ -144,14 +144,18 @@ order, including files withheld by secret detection.
 dir2mcp status --skipped
 dir2mcp status --skipped --reason unsupported_format
 dir2mcp --json status --skipped --limit 50
-dir2mcp --json status --skipped --limit 50 --after "notes/part 02.odt"
+dir2mcp --json status --skipped --limit 50 --after v1.bm90ZXMvcGFydCAwMi5vZHQ
 ```
 
 Each page has up to 100 files by default. Set `--limit` to a number from 1
 through 1000. JSON contains a `files` array of `rel_path` and `reason` pairs.
-If `next_after` is present, pass that value to `--after` with the same filter.
-The next page starts strictly after that path. Each call reads the current
-store, so a path added before the cursor during a scan can be missed.
+If `next_after` is present, copy that cursor unchanged to `--after` with the
+same filter. The text listing prints the same continuation argument.
+Replace the example cursor above with the one from your previous page.
+The cursor encodes the last path and should be treated as private. Each call
+reads the current store, so a path added before the cursor can be missed.
+For a path containing invalid UTF-8, `rel_path` shows replacement characters
+and `rel_path_base64` carries the original bytes in standard Base64.
 Use `--reason unknown` for rows recorded without a reason.
 
 The listing excludes deleted rows and paths skipped before a document was
