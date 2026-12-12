@@ -53,6 +53,19 @@ make build-elevenlabs-bridge  # the ElevenLabs bridge wrapper binary
 make demo                     # record assets/demo.gif again (needs vhs and a local Ollama)
 ```
 
+### Measure secret matching on large inputs
+
+The correctness suite always checks 100,000 allowed links, including cases
+with an overlapping or trailing credential. To measure scaling on an idle
+machine, run the benchmark on both revisions with the same Go version.
+
+```bash
+go test ./tests/security -run '^$' -bench '^BenchmarkSecretMatch_ManyAllowedLinks$' -cpu=1 -benchmem -count=3
+```
+
+Compare throughput and allocations across 1,000, 10,000 and 100,000 links
+within each case. The overlap case also measures the string conversion.
+
 ## Release and API notes
 
 - A pushed `v*` tag runs `.github/workflows/release.yml`, which publishes the

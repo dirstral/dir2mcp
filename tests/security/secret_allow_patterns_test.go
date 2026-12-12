@@ -34,7 +34,7 @@ func fakeUpperRun(n int) string {
 	return string(b)
 }
 
-func defaultMatcher(t *testing.T) *secretmatch.Matcher {
+func defaultMatcher(t testing.TB) *secretmatch.Matcher {
 	t.Helper()
 	cfg := config.Default()
 	m, err := secretmatch.Compile(cfg.SecretPatterns, cfg.SecretAllowPatterns)

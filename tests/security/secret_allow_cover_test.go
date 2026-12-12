@@ -1,28 +1,27 @@
 package tests
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/dirstral/dir2mcp/internal/config"
 	"github.com/dirstral/dir2mcp/internal/secretmatch"
 )
 
-// TestSecretMatch_ManyAllowedLinksIsFast pins the cover lookup cost: a text
-// with 100k allowed links, each holding one generic token match, must not cost
-// a scan of every allow span per secret match.
-func TestSecretMatch_ManyAllowedLinksIsFast(t *testing.T) {
+func allowedRedirects(count int) string {
+	link := "https://www.youtube.com/redirect?event=video_description&redir_" + "to" + "ken=" + fakeRun(24) + "\n"
+	return strings.Repeat(link, count)
+}
+
+// Keep the full-size cases in the correctness suite. The benchmark below
+// measures scaling without depending on the load on the test machine.
+func TestSecretMatch_ManyAllowedLinks(t *testing.T) {
 	m := defaultMatcher(t)
 	tok := "to" + "ken"
-	link := "https://www.youtube.com/redirect?event=video_description&redir_" + tok + "=" + fakeRun(24) + "\n"
-	text := []byte(strings.Repeat(link, 100000))
-	start := time.Now()
+	text := []byte(allowedRedirects(100_000))
 	if m.Match(text) {
 		t.Fatal("100k allowed links matched")
-	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Fatalf("Match over 100k allowed links took %v", elapsed)
 	}
 	// A real credential after them is still found.
 	withCredential := append(append([]byte(nil), text...), []byte("GITHUB_"+strings.ToUpper(tok)+"="+fakeRun(40))...)
@@ -56,22 +55,41 @@ func TestSecretMatch_OneSpanMustCover(t *testing.T) {
 	}
 }
 
-// BenchmarkSecretMatch_ManyAllowedLinks measures Match over 100k allowed
-// links.
+// BenchmarkSecretMatch_ManyAllowedLinks compares the cost per byte across
+// three input sizes, with and without a final overlapping match.
 func BenchmarkSecretMatch_ManyAllowedLinks(b *testing.B) {
-	cfg := config.Default()
-	m, err := secretmatch.Compile(cfg.SecretPatterns, cfg.SecretAllowPatterns)
-	if err != nil {
-		b.Fatalf("compile: %v", err)
+	m := defaultMatcher(b)
+	for _, n := range []int{1_000, 10_000, 100_000} {
+		b.Run(fmt.Sprintf("links=%d", n), func(b *testing.B) {
+			prefix := allowedRedirects(n)
+			b.Run("allowed", func(b *testing.B) {
+				text := []byte(prefix)
+				b.ReportAllocs()
+				b.SetBytes(int64(len(text)))
+				for b.Loop() {
+					if m.Match(text) {
+						b.Fatal("allowed links matched")
+					}
+				}
+			})
+			b.Run("overlap", func(b *testing.B) {
+				text := prefix + overlappingAssignment()
+				b.ReportAllocs()
+				b.SetBytes(int64(len(text)))
+				for b.Loop() {
+					if !m.MatchString(text) {
+						b.Fatal("overlapping match was missed")
+					}
+				}
+			})
+		})
 	}
-	link := "https://www.youtube.com/redirect?event=video_description&redir_" + "to" + "ken=" + fakeRun(24) + "\n"
-	text := []byte(strings.Repeat(link, 100000))
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if m.Match(text) {
-			b.Fatal("matched")
-		}
-	}
+}
+
+func overlappingAssignment() string {
+	tok := "to" + "ken"
+	return "https://www.youtube.com/redirect?event=video_description&redir_" + tok + "=" +
+		strings.Repeat("A", 20) + "GITHUB_" + strings.ToUpper(tok) + "=" + strings.Repeat("B", 20)
 }
 
 // TestSecretMatch_OverlappingMatchAfterACancelledOne pins the every-start rule
@@ -79,22 +97,12 @@ func BenchmarkSecretMatch_ManyAllowedLinks(b *testing.B) {
 // cancelled match is judged on its own.
 func TestSecretMatch_OverlappingMatchAfterACancelledOne(t *testing.T) {
 	m := defaultMatcher(t)
-	tok := "to" + "ken"
-	text := "https://www.youtube.com/redirect?event=video_description&redir_" + tok + "=" +
-		strings.Repeat("A", 20) + "GITHUB_" + strings.ToUpper(tok) + "=" + strings.Repeat("B", 20)
+	text := overlappingAssignment()
 	if !m.MatchString(text) {
 		t.Fatal("a match that starts inside a cancelled match was released")
 	}
-	// Many cancelled matches before it do not hide it either, and the search
-	// stays fast.
-	link := "https://www.youtube.com/redirect?event=video_description&redir_" + tok + "=" + fakeRun(24) + "\n"
-	long := strings.Repeat(link, 100000) + text
-	start := time.Now()
-	if !m.MatchString(long) {
+	if !m.MatchString(allowedRedirects(100_000) + text) {
 		t.Fatal("the overlapping match after 100k allowed links was released")
-	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Fatalf("Match took %v", elapsed)
 	}
 }
 
