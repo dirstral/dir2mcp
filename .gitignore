@@ -63,3 +63,6 @@ annotator/.venv-test/
 
 # End-to-end benchmark scratch data (bench/README.md)
 /bench/work/
+
+# Local build link created by MacPorts next to the Portfile.
+/packaging/macports/textproc/dir2mcp/work

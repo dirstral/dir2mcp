@@ -1,4 +1,4 @@
-# Build binaries. Requires Go 1.25+ (matches the `go` directive in go.mod).
+# Build binaries with the Go version in go.mod.
 .PHONY: build build-dir2mcp build-elevenlabs-bridge
 build: build-dir2mcp
 
@@ -46,8 +46,8 @@ help:
 	@echo "  test-race - run go test -race on the concurrency-sensitive packages (needs CGO)"
 	@echo "  test-annotator - run the Python annotator suite in its own venv"
 	@echo "  test-bench - run the unit tests of the end-to-end benchmark scorer"
-	@echo "  check  - fmt-check + vet + lint + cyclo + ineffassign + misspell + test + test-bench + test-annotator + build"
-	@echo "  ci     - fmt-check + vet + cyclo + ineffassign + misspell + test + test-bench + test-annotator (CI-safe default)"
+	@echo "  check  - fmt-check + vet + lint + cyclo + ineffassign + misspell + test + test-release-tools + test-bench + test-annotator + build"
+	@echo "  ci     - fmt-check + vet + cyclo + ineffassign + misspell + test + test-release-tools + test-bench + test-annotator (CI-safe default)"
 	@echo "  build-elevenlabs-bridge - build the ElevenLabs webhook bridge binary"
 	@echo "  conformance      - run black-box conformance tests (tests/conformance/)"
 	@echo "  benchmark        - run the large-corpus retrieval benchmark"
@@ -93,7 +93,7 @@ ineffassign:
 	"$(INEFFASSIGN_BIN)" ./...
 
 misspell:
-	@test -x "$(MISSPELL_BIN)" || (echo "misspell is required. Install: go install github.com/client9/misspell/cmd/misspell@latest" && exit 1)
+	@test -x "$(MISSPELL_BIN)" || (echo "misspell is required. Install: go install github.com/client9/misspell/cmd/misspell@v0.3.4" && exit 1)
 	"$(MISSPELL_BIN)" -error cmd internal tests docs README.md
 
 test:
