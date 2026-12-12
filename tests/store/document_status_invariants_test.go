@@ -74,11 +74,7 @@ func TestDocumentStatus_SecretExcludedRoundTrips(t *testing.T) {
 	}
 
 	// Add an ordinary indexed doc so we can tell indexed/skipped apart.
-	if err := st.UpsertDocument(ctx, model.Document{
-		RelPath: "docs/ok.md", DocType: "md", SourceType: "filesystem", Status: "ok",
-	}); err != nil {
-		t.Fatalf("UpsertDocument(ok): %v", err)
-	}
+	seedDocWithPendingChunk(ctx, t, st, "docs/ok.md", "ok")
 
 	stats, err := st.CorpusStats(ctx)
 	if err != nil {
@@ -131,4 +127,52 @@ func TestNextPending_SkipsErroredAndDeletedParents(t *testing.T) {
 	if got[deletedChunk] {
 		t.Fatalf("tombstoned document's chunk %d leaked into NextPending", deletedChunk)
 	}
+}
+
+func TestDocumentReadinessRequiresALiveChunk(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewSQLiteStore(filepath.Join(t.TempDir(), "meta.sqlite"))
+	if err := st.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	const name = "clip.mp4"
+	if err := st.UpsertDocument(ctx, model.Document{RelPath: name, DocType: "video", ContentHash: "finalized", Status: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	task := model.ChunkTask{Label: 1, Metadata: model.ChunkMetadata{ChunkID: 1, RelPath: name, DocType: "video"}}
+	if err := st.UpsertChunkTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(want string) {
+		t.Helper()
+		docs, total, err := st.ListVisibleFiles(ctx, "", "*.mp4", 1, 0, false)
+		if err != nil || total != 1 || len(docs) != 1 || docs[0].Status != want {
+			t.Fatalf("want one %s document, got %+v total=%d err=%v", want, docs, total, err)
+		}
+		raw, _, err := st.ListFiles(ctx, "", "*.mp4", 1, 0)
+		if err != nil || len(raw) != 1 || raw[0].Status != "ok" {
+			t.Fatalf("stored document changed: %+v, %v", raw, err)
+		}
+	}
+	// The bytes are finalized but an empty media chunk needs its vector.
+	expect("pending")
+	if err := st.MarkEmbedded(ctx, []uint64{1}); err != nil {
+		t.Fatal(err)
+	}
+	expect("ok")
+	if err := st.MarkFailed(ctx, []uint64{1}, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	expect("pending")
+	task.Text = "transcript"
+	if err := st.UpsertChunkTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	expect("ok")
+	if _, err := st.ResetForSecretPolicy(ctx, "updated", nil, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	expect("pending")
 }

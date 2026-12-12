@@ -13,8 +13,15 @@
 | `dir2mcp_open_file` | Retrieve a file by path with span context |
 | `dir2mcp_open_media_clip` | Extract the audio/video snippet for a media hit (time span) |
 | `dir2mcp_related` | Find chunks related to a chunk you already have |
-| `dir2mcp_list_files` | List indexed files with metadata |
+| `dir2mcp_list_files` | List known files with metadata and indexing status |
 | `dir2mcp_stats` | Corpus statistics, including the extraction engine actually in use and the `evidence` thresholds in effect with their null baseline (see [configuration](configuration.md#relevance-floor-and-insufficient-evidence-abstention)) |
+
+### File readiness during indexing
+
+`dir2mcp_list_files` reports a new file as `pending` until it has searchable
+content. Check again later. A text chunk available to keyword search is
+enough for `ok`, even if embedding or a second media track is still pending.
+The indexed file count in `dir2mcp_stats` follows the same rule.
 
 ### `dir2mcp_open_file` on media with no text
 
