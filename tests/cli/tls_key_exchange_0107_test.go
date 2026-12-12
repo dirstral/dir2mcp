@@ -104,7 +104,7 @@ func TestUpTLS0107_InvalidKeyExchangeIsTLSConfigInvalid(t *testing.T) {
 			app := cli.NewAppWithIO(&stdout, &stderr)
 			var code int
 			withWorkingDir(t, tmp, func() {
-				code = runUpUntilServing(t, app, args, raceScaled(time.Second))
+				code = runUpUntilServing(t, app, args)
 			})
 			if code != 2 {
 				t.Fatalf("exit code = %d, want 2; stderr=%s", code, stderr.String())
@@ -255,7 +255,7 @@ func TestUpTLS0107_WarnsWhenGODEBUGRemovesHybrid(t *testing.T) {
 			app := cli.NewAppWithIO(&stdout, &stderr)
 			var code int
 			withWorkingDir(t, tmp, func() {
-				code = runUpUntilServing(t, app, args, raceScaled(500*time.Millisecond))
+				code = runUpUntilServing(t, app, args)
 			})
 			if code != 0 {
 				t.Fatalf("exit code = %d; stderr=%s", code, stderr.String())
