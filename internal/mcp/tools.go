@@ -1558,7 +1558,7 @@ func (s *Server) handleAskTool(ctx context.Context, args map[string]interface{})
 	}
 	return toolCallResult{
 		Content:           []toolContentItem{{Type: "text", Text: askResult.Answer}},
-		StructuredContent: buildAskStructuredContent(askResult),
+		StructuredContent: BuildAskStructuredContent(askResult),
 	}, nil
 }
 
@@ -1609,7 +1609,7 @@ func (s *Server) runAskAudioAnswer(ctx context.Context, question, voiceID string
 	if strings.TrimSpace(askResult.Question) == "" {
 		askResult.Question = question
 	}
-	structured := buildAskStructuredContent(askResult)
+	structured := BuildAskStructuredContent(askResult)
 	answerText := strings.TrimSpace(askResult.Answer)
 	if answerText == "" {
 		answerText = "no answer text returned"
@@ -2019,7 +2019,7 @@ func (s *Server) transcriptAnswer(ctx context.Context, question string, query mo
 	}
 	return toolCallResult{
 		Content:           []toolContentItem{{Type: "text", Text: answerText}},
-		StructuredContent: buildAskStructuredContent(askResult),
+		StructuredContent: BuildAskStructuredContent(askResult),
 	}, nil
 }
 
@@ -4291,7 +4291,10 @@ func serializeSearchHits(hits []model.SearchHit) []map[string]interface{} {
 	return out
 }
 
-func buildAskStructuredContent(result model.AskResult) map[string]interface{} {
+// BuildAskStructuredContent is the shared ask JSON envelope for the MCP
+// tools and the in-process CLI. Optional verdicts and source fields must
+// have the same presence rules on both paths.
+func BuildAskStructuredContent(result model.AskResult) map[string]interface{} {
 	citations := make([]map[string]interface{}, 0, len(result.Citations))
 	for _, citation := range result.Citations {
 		entry := map[string]interface{}{
@@ -4305,16 +4308,11 @@ func buildAskStructuredContent(result model.AskResult) map[string]interface{} {
 		citations = append(citations, entry)
 	}
 
-	hits := make([]map[string]interface{}, 0, len(result.Hits))
-	for _, hit := range result.Hits {
-		hits = append(hits, serializeHit(hit))
-	}
-
 	structured := map[string]interface{}{
 		"question":          result.Question,
 		"answer":            result.Answer,
 		"citations":         citations,
-		"hits":              hits,
+		"hits":              serializeSearchHits(result.Hits),
 		"indexing_complete": result.IndexingComplete,
 	}
 	// The eligible set's aggregate verdict (spec 0.55.0). An abstaining answer

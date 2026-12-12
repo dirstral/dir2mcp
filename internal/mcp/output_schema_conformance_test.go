@@ -363,11 +363,11 @@ func TestAskOutputSchemaConformance(t *testing.T) {
 		EvidenceVerdict: "sufficient",
 		Faithfulness:    "verified",
 	}
-	assertConforms(t, "ask", askOutputSchema(), buildAskStructuredContent(result))
+	assertConforms(t, "ask", askOutputSchema(), BuildAskStructuredContent(result))
 }
 
 func TestAskAudioOutputSchemaConformance(t *testing.T) {
-	structured := buildAskStructuredContent(model.AskResult{
+	structured := BuildAskStructuredContent(model.AskResult{
 		Question:         "q",
 		Answer:           "a",
 		Hits:             []model.SearchHit{fullSearchHit()},
@@ -383,7 +383,7 @@ func TestAskAudioOutputSchemaConformance(t *testing.T) {
 }
 
 func TestTranscribeAndAskOutputSchemaConformance(t *testing.T) {
-	structured := buildAskStructuredContent(model.AskResult{
+	structured := BuildAskStructuredContent(model.AskResult{
 		Question:         "q",
 		Answer:           "a",
 		Hits:             []model.SearchHit{fullSearchHit()},
