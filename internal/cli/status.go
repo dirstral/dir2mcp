@@ -16,9 +16,14 @@ import (
 )
 
 func (a *App) runStatus(ctx context.Context, global globalOptions, args []string) int {
+	var opts skippedOptions
 	if len(args) > 0 {
-		writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, fmt.Sprintf("status command does not accept arguments: %s", strings.Join(args, " ")))
-		return exitConfigInvalid
+		parsed, err := parseSkippedOptions(args)
+		if err != nil {
+			writeCLIError(a.stderr, global.jsonOutput, exitConfigInvalid, err.Error())
+			return exitConfigInvalid
+		}
+		opts = parsed
 	}
 
 	cfg, err := loadConfigWithGlobalOptions(global)
@@ -28,6 +33,10 @@ func (a *App) runStatus(ctx context.Context, global globalOptions, args []string
 	}
 	if strings.TrimSpace(cfg.StateDir) == "" {
 		cfg.StateDir = filepath.Join(".", ".dir2mcp")
+	}
+
+	if len(args) > 0 {
+		return a.runSkippedStatus(ctx, global, cfg, opts)
 	}
 
 	cached, cacheErr := readCorpusSnapshot(filepath.Join(cfg.StateDir, "corpus.json"))

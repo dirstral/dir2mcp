@@ -34,14 +34,21 @@ func loadSkipSummary(ctx context.Context, db *sql.DB, maxSamples int) (*model.Sk
 	return &model.SkipSummary{Categories: categories, Samples: samples}, nil
 }
 
+// Keep the operator listing, summary counts and bounded sample on the same
+// lifecycle set. An empty reason denotes a skip from an older store.
+const (
+	skipReasonSQL       = `COALESCE(NULLIF(skip_reason, ''), 'unknown')`
+	skippedDocumentsSQL = `deleted = 0 AND status IN ('skipped', 'secret_excluded')`
+)
+
 // loadSkipCategories returns a count of skipped documents per skip_reason. An
 // empty reason (rows persisted before the column existed, or a skip site that
 // left it unset) is normalized to "unknown" so consumers don't have to.
 func loadSkipCategories(ctx context.Context, db *sql.DB) (map[string]int64, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT COALESCE(NULLIF(skip_reason, ''), 'unknown') AS reason, COUNT(*) AS n
+		SELECT `+skipReasonSQL+` AS reason, COUNT(*) AS n
 		FROM documents
-		WHERE deleted = 0 AND status IN ('skipped', 'secret_excluded')
+		WHERE `+skippedDocumentsSQL+`
 		GROUP BY reason
 		ORDER BY n DESC`)
 	if err != nil {
@@ -71,18 +78,41 @@ func loadSkipSamples(ctx context.Context, db *sql.DB, maxSamples int) ([]model.S
 	if maxSamples <= 0 {
 		return nil, nil
 	}
-	rows, err := db.QueryContext(ctx, `
-		SELECT rel_path, COALESCE(NULLIF(skip_reason, ''), 'unknown') AS reason
+	return readSkipRows(db.QueryContext(ctx, `
+		SELECT rel_path, `+skipReasonSQL+` AS reason
 		FROM documents
-		WHERE deleted = 0 AND status IN ('skipped', 'secret_excluded')
+		WHERE `+skippedDocumentsSQL+`
 		ORDER BY reason, rel_path
-		LIMIT ?`, maxSamples)
+		LIMIT ?`, maxSamples))
+}
+
+// ListSkipped returns a page of persisted skips in unique path order. Apply
+// the optional reason filter before LIMIT. The cursor is an exclusive bound,
+// so a change to an earlier path cannot shift a later page.
+func (s *SQLiteStore) ListSkipped(ctx context.Context, reason, after string, limit int) ([]model.SkipSample, error) {
+	if limit <= 0 {
+		return []model.SkipSample{}, nil
+	}
+	db, err := s.ensureReadDB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer s.ReleaseDB()
+	return readSkipRows(db.QueryContext(ctx, `
+		SELECT rel_path, `+skipReasonSQL+` AS reason
+		FROM documents
+		WHERE `+skippedDocumentsSQL+`
+		  AND rel_path > ? AND (? = '' OR `+skipReasonSQL+` = ?)
+		ORDER BY rel_path LIMIT ?`, after, reason, reason, limit))
+}
+
+func readSkipRows(rows *sql.Rows, err error) ([]model.SkipSample, error) {
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	out := make([]model.SkipSample, 0, maxSamples)
+	out := []model.SkipSample{}
 	for rows.Next() {
 		var sample model.SkipSample
 		if err := rows.Scan(&sample.RelPath, &sample.Reason); err != nil {

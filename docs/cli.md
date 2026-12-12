@@ -134,6 +134,31 @@ Imported names can include private persons. Confirm that you may process the
 names in a source before you import it, and restrict access to a corpus that
 holds them.
 
+### Find skipped files
+
+`dir2mcp status` summarizes skips by reason. Its JSON snapshot samples up to
+ten paths. Use the local metadata store to list every recorded skip in path
+order, including files withheld by secret detection.
+
+```bash
+dir2mcp status --skipped
+dir2mcp status --skipped --reason unsupported_format
+dir2mcp --json status --skipped --limit 50
+dir2mcp --json status --skipped --limit 50 --after "notes/part 02.odt"
+```
+
+Each page has up to 100 files by default. Set `--limit` to a number from 1
+through 1000. JSON contains a `files` array of `rel_path` and `reason` pairs.
+If `next_after` is present, pass that value to `--after` with the same filter.
+The next page starts strictly after that path. Each call reads the current
+store, so a path added before the cursor during a scan can be missed.
+Use `--reason unknown` for rows recorded without a reason.
+
+The listing excludes deleted rows and paths skipped before a document was
+recorded. It prints no file contents. Treat the paths themselves as private.
+A missing or unreadable store produces an error because the cached summary
+cannot supply a complete listing.
+
 ### Recovering from a failed embed run
 
 When the embedding provider rejects a request for a reason that is not the chunk's fault (a key revoked, rotated or billing-suspended mid-run, a quota that went hard-limit, an upstream outage), the affected chunks are recorded as failed and are **not** retried on their own. Restarting the daemon with a working credential does not help by itself: the chunks are in an error state, not a pending one, so `status` reports `embedded_pending=0, errors=N` and the worker sits idle.
