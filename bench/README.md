@@ -15,6 +15,18 @@ the binary), and the providers in the config file. The default config
 (`bench/config.local.yaml`) uses a local Ollama on its default port,
 `http://127.0.0.1:11434`, with the two models in the Results section.
 
+Give the chat model enough room for the question, all retrieved passages and
+the answer. With the local Qwen model and default `k`, one 120-question run
+sent prompts of 4,538 to 5,458 tokens. With a 4,096-token context, the server
+cut all 109 generation prompts to 2,050 tokens without reporting a tool
+error. Leave room for the default 4,096-token response budget as well.
+For this configuration, set the
+[Ollama context window](https://docs.ollama.com/context-length) to 12,288
+tokens in the app or start the server with
+`OLLAMA_CONTEXT_LENGTH=12288 ollama serve`. Check the active window with
+`ollama ps` during the run. Check the server log for prompt truncation
+before comparing scores.
+
 ```bash
 make bench-e2e                                     # or: make bench-e2e BENCH_CONFIG=my.yaml
 ```
@@ -92,8 +104,10 @@ dashes).
 **(a) Answer correctness** (answerable questions only):
 
 - *Answer contains a gold answer* (the main number): the normalized answer
-  holds one normalized gold answer as a sequence of whole tokens. A tool error
-  counts as wrong.
+  holds one normalized gold answer as a sequence of whole tokens. This check
+  excludes citation tags and the attribution footer, so a word that appears
+  only in a filename cannot score. The token recall and F1 diagnostics below
+  keep the full generated text for comparison with the published runs.
 - *Answer contains gold and cites the gold line inline* requires the same
   response to contain the reference answer and a bracketed tag naming the
   reference file and a line range that covers the SQuAD paragraph. A file-only
@@ -148,14 +162,16 @@ The phrase rule is a heuristic. An answer that gives a fact and also says
 to the full response, over all 120 questions. p50 and p95 use the
 nearest-rank method.
 
-**Answer source.** The runner records `answer_source` and
-`answer_source_reason`. When the server omits the source it defaults to
+**Answer source.** The runner records the initial evidence settings in
+`run.evidence_before_ask`, then records `answer_source` and
+`answer_source_reason` per response. When the server omits the source it defaults to
 generated (SPEC §9.4.5). The retrieval-only rate and each reason's rate use
 all successful calls with source tracking as the denominator. The two
 archived runs predate this tracking, so their rates are unknown (`n/a`).
 
-Tool errors, explicit retrieval-only responses and structured refusals earn
-zero answer and inline support credit. They stay in the answerable denominator.
+Tool errors, inconsistent source and reason fields, retrieval-only responses
+and structured refusals earn zero answer and inline support credit. They
+stay in the answerable denominator.
 The returned-citation metrics still describe retrieval. Excerpts and tool
 errors count as neither correct refusals nor false refusals.
 

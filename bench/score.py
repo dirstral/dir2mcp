@@ -152,9 +152,15 @@ def withheld(row):
 
 def generated_text(row):
     """Return only text eligible for generated-answer credit (SPEC §9.4.5)."""
-    if row["is_error"] or withheld(row) or row.get("answer_source") not in (None, "generated"):
+    if (row["is_error"] or withheld(row) or row.get("answer_source") not in (None, "generated")
+            or row.get("answer_source_reason") is not None):
         return ""
     return row["answer"]
+
+
+def answer_body(row):
+    """A reference word in a filename or the attribution footer is not an answer."""
+    return _TAG_RE.sub(" ", _FOOTER_RE.sub("", generated_text(row) or ""))
 
 
 def score(results, questions):
@@ -169,7 +175,7 @@ def score(results, questions):
     unans_in = [r for r in rows if r["kind"] == "unanswerable_in_corpus"]
     unans_off = [r for r in rows if r["kind"] == "unanswerable_off_corpus"]
 
-    correct = [r for r in ans if contains_gold(generated_text(r), qmap[r["id"]]["answers"])]
+    correct = [r for r in ans if contains_gold(answer_body(r), qmap[r["id"]]["answers"])]
     supported_correct = sum(
         any(supports(tag, qmap[r["id"]]) for tag in inline_tags(generated_text(r)))
         for r in correct

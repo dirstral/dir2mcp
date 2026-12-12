@@ -76,3 +76,17 @@ class AnswerProvenanceTest(unittest.TestCase):
         self.assertEqual(report["false_abstention_answerable"]["value"], 0.25)
         self.assertEqual(report["retrieval_only_by_reason"]["generator_error"]["value"], 0.25)
         self.assertIsNone(score.score({"results": []}, [])["answer_contains_gold_and_cites_span"]["value"])
+
+    def test_inconsistent_provenance_and_citation_text_get_no_answer_credit(self):
+        qs = [question(i) for i in range(4)]
+        qs[0]["gold_rel_path"] = "Paris history.md"
+        rows = [row(qs[0], "[Paris history.md:L8]"),
+                row(qs[1], "Lyon [cities.md:L8]\nSources: Paris"),
+                row(qs[2], "Paris [cities.md:L8]", answer_source="generated",
+                    answer_source_reason="generator_error"),
+                row(qs[3], "Paris [cities.md:L8]", answer_source=None,
+                    answer_source_reason="generator_unavailable")]
+        report = score.score({"results": rows}, qs)
+        self.assertEqual(report["answer_contains_gold"]["num"], 0)
+        self.assertEqual(report["answer_contains_gold_and_cites_span"]["num"], 0)
+        self.assertEqual(report["inline_citations"]["precision_span"]["den"], 2)

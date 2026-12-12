@@ -221,6 +221,7 @@ def main():
             "models": stats.get("models"),
             "indexing": stats.get("indexing"),
             "doc_counts": stats.get("doc_counts"),
+            "evidence_before_ask": stats.get("evidence"),
             "ask_k": a.k or "server default",
             "index_seconds": index_s,
             "ask_seconds": ask_s,
