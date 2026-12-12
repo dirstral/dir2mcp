@@ -1993,6 +1993,8 @@ Two separate controls decide what counts as evidence (SPEC §9.4.3). Both are **
 
 **How p45 was selected.** On two English caption samples from the [Apollo 11 transcript](https://www.nasa.gov/wp-content/uploads/static/history/alsj/a11/a11transcript_tec.html), p45 was the highest tested percentile that admitted all 20 answerable questions per sample. With `nomic-embed-text` and 12 hits, p90 blocked three of those questions on the lunar walk, including one about the flag. Even p50 blocked that question. Of the same 20 unrelated controls, p45 blocked 10 on the lunar walk and 11 on the launch, compared with 20 and 17 at p90. These small samples were used to choose the cutoff. Passing the threshold does not guarantee a correct answer.
 
+**When an unsupported answer is costly.** In a local Qwen 2.5 7B run, ten unrelated questions passed p45 on the lunar transcript. The model declined seven and gave three unsupported answers, two with irrelevant inline citations. To check generated claims against their passages, set `rag_verify_faithfulness: true` at the top level of the YAML file. In a separate run on those ten questions the [grounding check](#grounding-check) withheld nine responses. The remaining response said the information was missing. The check kept all three answers recovered by lowering the threshold. It costs an extra model call and can also withhold correct answers.
+
 - **Measured** on the end-to-end benchmark corpus (`bench/`, 10 SQuAD 2.0 articles) with `nomic-embed-text`, on 344 questions that do not overlap the published 120:
 
   | Rule | cosine threshold | refuses answerable / on-topic unanswerable / off-corpus |
