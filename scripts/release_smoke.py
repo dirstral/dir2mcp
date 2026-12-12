@@ -16,14 +16,18 @@ The gate checks, and what PASS, FAIL and SKIPPED mean, are in GATE_HELP below
 
 Usage:
   release_smoke.py [--state-dir DIR] [--transport http|stdio] [--bunx CMD] [--question Q ...]
+                   [--expect-retrieval-only]
 """
 import argparse, json, os, re, select, subprocess, sys, urllib.request
 
 GATE_HELP = """\
 Gate (any FAIL -> exit 1):
   * stats: indexing stopped, errors==0, embedded_ok>0
-  * ask (each question): non-empty answer AND >=1 citation AND no abstention,
-    no tool error. Every question must be one the corpus can answer: an answer
+  * ask (each question): non-empty generated answer AND >=1 citation AND no
+    abstention or tool error. A retrieval-only excerpt fails even if cited.
+    --expect-retrieval-only instead requires a cited excerpt from a deployment
+    with no generator configured. Provider errors fail in both modes.
+    Every question must be one the corpus can answer: an answer
     that abstains fails even when it carries citations. Abstention is
     evidence=insufficient, faithfulness=unsupported, a server refusal text, or
     a "no information" / "does not contain" form in the opening of the answer.
@@ -154,14 +158,25 @@ def abstention_reason(sc):
     return None
 
 
-def ask_verdict(sc):
+def ask_verdict(sc, *, expect_retrieval_only=False):
     """Return (ok, detail) for one ask result sc (the structuredContent).
     ok needs a non-empty answer, at least one citation and no abstention:
     every gate question must be one the corpus can answer."""
     ans = (sc.get("answer") or "").strip()
     cites = sc.get("citations") or []
     detail = f"answer={len(ans)}c citations={len(cites)}"
-    if not ans or not cites:
+    # SPEC §9.4.5 permits omission for generated answers. A cited excerpt
+    # can look like an answer even if the configured provider failed.
+    source = sc.get("answer_source", "generated")
+    reason = sc.get("answer_source_reason")
+    if expect_retrieval_only:
+        matches = source == "retrieval_only" and reason == "generator_not_configured"
+    else:
+        matches = source == "generated" and "answer_source_reason" not in sc
+    detail += f" source={source}"
+    if reason:
+        detail += f" reason={reason}"
+    if not matches or not ans or not cites:
         return False, detail
     why = abstention_reason(sc)
     if why:
@@ -463,7 +478,7 @@ class StdioClient:
             pass
 
 
-def run_checks(client, questions):
+def run_checks(client, questions, *, expect_retrieval_only=False):
     """Run every gate check against client and return (fails, skips): the
     names of the failed checks and of the skipped ones."""
     fails, skips = [], []
@@ -520,7 +535,8 @@ def run_checks(client, questions):
             continue
         if not validate("dir2mcp_ask", r):
             continue  # schema already failed; don't read fields off a rejected result
-        ok, detail = ask_verdict(r.get("structuredContent") or {})
+        ok, detail = ask_verdict(r.get("structuredContent") or {},
+                                 expect_retrieval_only=expect_retrieval_only)
         check(f"ask: {q[:42]}…", ok, detail)
 
     r = client.call("dir2mcp_search", {"query": "financial investigation agency powers", "k": 5})
@@ -563,6 +579,8 @@ def main():
     ap.add_argument("--bunx", default="bunx", help="command that runs mcp-remote (stdio transport)")
     ap.add_argument("--question", action="append", default=[],
                     help="a question the corpus CAN answer (repeatable); an abstaining answer fails it")
+    ap.add_argument("--expect-retrieval-only", action="store_true",
+                    help="require cited excerpts with generator_not_configured instead of generated answers")
     a = ap.parse_args()
 
     conn = json.load(open(os.path.join(a.state_dir, "connection.json")))
@@ -577,7 +595,7 @@ def main():
     print(f"dir2mcp release smoke @ {url}  (transport={a.transport})")
     client = StdioClient(url, token, a.bunx) if a.transport == "stdio" else HTTPClient(url, token)
     try:
-        fails, skips = run_checks(client, questions)
+        fails, skips = run_checks(client, questions, expect_retrieval_only=a.expect_retrieval_only)
     finally:
         client.close()
     print(f"\n{summary_line(fails, skips)}")
