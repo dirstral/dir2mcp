@@ -111,6 +111,7 @@ test-race:
 
 test-release-tools:
 	cd scripts && python3 -m unittest discover -p 'test_*.py'
+	cd scripts && python3 -m unittest discover -s ../tests/release -p 'test_*.py'
 
 # Unit tests for the end-to-end benchmark scorer (bench/). No network, no daemon.
 test-bench:
