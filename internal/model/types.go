@@ -1556,7 +1556,7 @@ func (s Stats) MarshalJSON() ([]byte, error) {
 // one fixed cosine constant is not (issue #1081).
 //
 // The JSON names are shared by dir2mcp_stats.evidence.null_baseline and
-// the baseline object in the state-dir cache. The transcript lower quartile
+// the baseline object in the state-dir cache. The transcript percentile
 // lives outside that object on disk to preserve the closed wire schema.
 type EvidenceBaseline struct {
 	// Probes is the number of probe questions the statistics summarize.
@@ -1566,8 +1566,8 @@ type EvidenceBaseline struct {
 	ProbeSet string `json:"probe_set"`
 	// P50, P90 and Max summarize the top cosine over the probes. Max is
 	// reported but never applied. On transcript-only indexes the selected
-	// lower quartile is cached separately from the closed MCP summary.
-	TranscriptP25 *float64 `json:"-"`
+	// percentile is cached separately from the closed MCP summary.
+	TranscriptP45 *float64 `json:"-"`
 	P50           float64  `json:"p50"`
 	P90           float64  `json:"p90"`
 	Max           float64  `json:"max"`

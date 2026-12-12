@@ -258,12 +258,12 @@ func TestServerDoctor1209_TranscriptQuantile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = bytes.Replace(data, []byte(`{"key":`), []byte(`{"transcript_p25":0.459,"key":`), 1)
+	data = bytes.Replace(data, []byte(`{"key":`), []byte(`{"transcript_p45":0.459,"key":`), 1)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c := findCheck(runDoctorChecks(t, tmp), "evidence_threshold")
-	if c == nil || !strings.Contains(c.Detail, "cosine threshold 0.459 from the null baseline p25") || !strings.Contains(c.Detail, "p90=0.519") {
+	if c == nil || !strings.Contains(c.Detail, "cosine threshold 0.459 from the null baseline p45") || !strings.Contains(c.Detail, "p90=0.519") {
 		t.Fatalf("unexpected transcript check: %+v", c)
 	}
 }

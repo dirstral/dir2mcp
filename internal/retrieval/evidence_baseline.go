@@ -29,7 +29,7 @@ import (
 // the index, and summarize the distribution.
 //
 // RULE. The floor bounds the calibrated threshold from below. Use the
-// lower quartile for an index made entirely of transcripts (#1209), where
+// 45th percentile for an index made entirely of transcripts (#1209), where
 // even the median can reject a grounded question. Text and mixed indexes
 // keep p90. Both are robust to a few on-topic probes. On the benchmark
 // corpus with nomic-embed-text (344 questions that do not overlap the
@@ -82,7 +82,7 @@ const evidenceBaselineComputeTimeout = 60 * time.Second
 type evidenceBaselineFile struct {
 	Key           string                 `json:"key"`
 	Baseline      model.EvidenceBaseline `json:"baseline"`
-	TranscriptP25 *float64               `json:"transcript_p25,omitempty"`
+	TranscriptP45 *float64               `json:"transcript_p45,omitempty"`
 }
 
 // evidenceBaselineCache is the in-memory half of the cache plus the failure
@@ -140,8 +140,8 @@ func evidenceCosineThreshold(floor float64, baseline *model.EvidenceBaseline, se
 		return floor, model.EvidenceThresholdSourceFloor
 	}
 	cutoff := baseline.P90
-	if baseline.TranscriptP25 != nil {
-		cutoff = *baseline.TranscriptP25
+	if baseline.TranscriptP45 != nil {
+		cutoff = *baseline.TranscriptP45
 	}
 	if math.IsNaN(cutoff) || cutoff <= floor {
 		return floor, model.EvidenceThresholdSourceFloor
@@ -175,12 +175,12 @@ func summarizeNullBaseline(topScores []float64, transcriptsOnly bool) model.Evid
 	}
 	sorted := append([]float64(nil), topScores...)
 	sort.Float64s(sorted)
-	var lowerQuartile *float64
+	var transcriptP45 *float64
 	if transcriptsOnly {
-		lowerQuartile = new(quantileSorted(sorted, 0.25))
+		transcriptP45 = new(quantileSorted(sorted, 0.45))
 	}
 	return model.EvidenceBaseline{
-		TranscriptP25: lowerQuartile,
+		TranscriptP45: transcriptP45,
 		Probes:        len(sorted),
 		P50:           quantileSorted(sorted, 0.5),
 		P90:           quantileSorted(sorted, 0.9),
@@ -290,9 +290,9 @@ func (s *Service) ensureNullBaseline(ctx context.Context, warm bool) (*model.Evi
 
 	c := &s.evidenceBaseline
 	c.mu.Lock()
-	// Old cache files have no transcript quartile. Also check the kind
+	// Old cache files have no transcript percentile. Also check the kind
 	// when the number of registered chunks stays constant across edits.
-	if cached := c.lookup(key, in.stateDir); cached != nil && (cached.TranscriptP25 != nil) == in.transcriptsOnly {
+	if cached := c.lookup(key, in.stateDir); cached != nil && (cached.TranscriptP45 != nil) == in.transcriptsOnly {
 		c.mu.Unlock()
 		return cached, nil
 	}
@@ -334,7 +334,7 @@ func (s *Service) ensureNullBaseline(ctx context.Context, warm bool) (*model.Evi
 	baseline.EmbedModel = in.modelName
 	c.value, c.key, c.failedAt = baseline, key, time.Time{}
 	if in.stateDir != "" {
-		if err := writeEvidenceBaseline(in.stateDir, evidenceBaselineFile{Key: key, Baseline: *baseline, TranscriptP25: baseline.TranscriptP25}); err != nil {
+		if err := writeEvidenceBaseline(in.stateDir, evidenceBaselineFile{Key: key, Baseline: *baseline, TranscriptP45: baseline.TranscriptP45}); err != nil {
 			s.logf("evidence: cache null baseline: %v", err)
 		}
 	}
@@ -491,7 +491,7 @@ func loadEvidenceBaselineFile(stateDir string) (*evidenceBaselineFile, error) {
 	if file.Baseline.Probes <= 0 {
 		return nil, nil
 	}
-	file.Baseline.TranscriptP25 = file.TranscriptP25
+	file.Baseline.TranscriptP45 = file.TranscriptP45
 	return &file, nil
 }
 

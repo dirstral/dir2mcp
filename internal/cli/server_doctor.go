@@ -949,8 +949,8 @@ func evidenceThresholdCheck(ctx context.Context, a *App, cfg config.Config) doct
 	case model.EvidenceThresholdSourceConfig:
 		b.WriteString(" pinned by rag.evidence_threshold")
 	case model.EvidenceThresholdSourceAuto:
-		if current.TranscriptP25 != nil {
-			b.WriteString(" from the null baseline p25 (transcripts only)")
+		if current.TranscriptP45 != nil {
+			b.WriteString(" from the null baseline p45 (transcripts only)")
 		} else {
 			b.WriteString(" from the null baseline p90")
 		}
@@ -990,7 +990,7 @@ func cachedBaselineStaleness(ctx context.Context, a *App, cfg config.Config, bas
 	if chunks != int64(baseline.Chunks) {
 		return fmt.Sprintf("stale: computed over %d chunks, the index holds %d", baseline.Chunks, chunks)
 	}
-	if transcriptsOnly != (baseline.TranscriptP25 != nil) {
+	if transcriptsOnly != (baseline.TranscriptP45 != nil) {
 		return "stale: the cached quantile does not match the indexed representations"
 	}
 	if expected := retrieval.EvidenceBaselineKey(cfg.Providers().EmbedIdentity(), want, int(chunks)); cachedKey != expected {

@@ -1987,9 +1987,11 @@ Two separate controls decide what counts as evidence (SPEC §9.4.3). Both are **
 
 **Upgrade note for transcript indexes (#1209).** `rag.evidence_threshold` still defaults to `auto`. The chosen percentile depends on what the index contains.
 
-- When every indexed chunk is a transcript, including sidecar captions, translations or alternate audio tracks, `auto` now uses the 25th percentile (p25). Short questions about a conversation can score below the median even when the answer is present. More unrelated questions can reach the generator as a result. Test representative questions with known answers and unrelated controls before choosing a pin.
+- When every indexed chunk is a transcript, including sidecar captions, translations or alternate audio tracks, `auto` now uses the 45th percentile (p45). Short questions about a conversation can score below the median even when the answer is present. More unrelated questions can reach the generator as a result. Test representative questions with known answers and unrelated controls before choosing a pin.
 - Every other index keeps the 90th percentile (p90). A collection that also contains embedded text documents or video frame descriptions counts as mixed.
 - `dir2mcp doctor` identifies the percentile in use. `dir2mcp_stats.evidence.cosine_threshold` gives the actual cutoff. The published baseline always reports p50, p90 and the maximum. Older transcript caches are recomputed automatically. A numeric pin keeps its exact value.
+
+**How p45 was selected.** On two English caption samples from the [Apollo 11 transcript](https://www.nasa.gov/wp-content/uploads/static/history/alsj/a11/a11transcript_tec.html), p45 was the highest tested percentile that admitted all 20 answerable questions per sample. With `nomic-embed-text` and 12 hits, p90 blocked three of those questions on the lunar walk, including one about the flag. Even p50 blocked that question. Of the same 20 unrelated controls, p45 blocked 10 on the lunar walk and 11 on the launch, compared with 20 and 17 at p90. These small samples were used to choose the cutoff. Passing the threshold does not guarantee a correct answer.
 
 - **Measured** on the end-to-end benchmark corpus (`bench/`, 10 SQuAD 2.0 articles) with `nomic-embed-text`, on 344 questions that do not overlap the published 120:
 

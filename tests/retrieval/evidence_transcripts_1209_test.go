@@ -26,7 +26,11 @@ func (e *transcriptEmbedder) Embed(_ context.Context, _ string, _ model.EmbedRol
 		}
 		return out, nil
 	}
-	out[0] = unitVec(0.51)
+	// p25=0.4775, p45=0.5395, p50=0.555 for the probes above.
+	out[0] = unitVec(0.545)
+	if texts[0] == "When does the next train leave?" {
+		out[0] = unitVec(0.51)
+	}
 	return out, nil
 }
 
@@ -58,7 +62,7 @@ func requireThreshold(t *testing.T, svc *retrieval.Service, expected float64) {
 	// The MCP schema is closed. The selected quantile is exposed via the
 	// effective threshold, never added to the published probe summary.
 	body, err := json.Marshal(report)
-	if err != nil || strings.Contains(strings.ToLower(string(body)), "p25") {
+	if err != nil || strings.Contains(strings.ToLower(string(body)), "p45") {
 		t.Fatalf("unexpected evidence payload %s: %v", body, err)
 	}
 }
@@ -70,10 +74,14 @@ func TestEvidence1209_TranscriptAskAndRestart(t *testing.T) {
 	if err != nil || got.EvidenceVerdict != "sufficient" || len(got.Citations) != 1 || got.Citations[0].Span.Kind != "time" {
 		t.Fatalf("transcript answer was refused or missing its time citation: %+v, %v", got, err)
 	}
-	requireThreshold(t, svc, 0.4775)
+	requireThreshold(t, svc, 0.5395)
+	unrelated, err := svc.Ask(t.Context(), "When does the next train leave?", model.SearchQuery{K: 1})
+	if err != nil || unrelated.EvidenceVerdict != "insufficient" || len(unrelated.Citations) != 0 {
+		t.Fatalf("off-topic question passed the transcript cutoff: %+v, %v", unrelated, err)
+	}
 	second := &transcriptEmbedder{}
 	restarted, _ := transcriptService(t, dir, second)
-	requireThreshold(t, restarted, 0.4775)
+	requireThreshold(t, restarted, 0.5395)
 	if second.batches != 0 {
 		t.Fatalf("restart recomputed a valid cache %d times", second.batches)
 	}
@@ -91,18 +99,18 @@ func TestEvidence1209_MixedCorpusKeepsP90(t *testing.T) {
 	svc.SetChunkMetadata(1, text)
 	requireThreshold(t, svc, 0.679)
 
-	// A pre-upgrade cache has no lower quartile. Identical counts and
+	// A pre-upgrade cache has no transcript percentile. Identical counts and
 	// embed identities must not keep a transcript corpus on the old rule.
 	svc, idx := transcriptService(t, dir, &transcriptEmbedder{})
-	requireThreshold(t, svc, 0.4775)
+	requireThreshold(t, svc, 0.5395)
 	svc.SetChunkMetadata(1, transcriptHit(1))
 	addVec(t, idx, 2, []float32{1, 0})
 	svc.SetChunkMetadata(2, transcriptHit(2))
-	requireThreshold(t, svc, 0.4775)
+	requireThreshold(t, svc, 0.5395)
 	svc.SetChunkMetadata(1, text)
 	requireThreshold(t, svc, 0.679)
 	svc.EvictChunks([]uint64{1})
-	requireThreshold(t, svc, 0.4775)
+	requireThreshold(t, svc, 0.5395)
 	svc.SetChunkMetadata(2, model.SearchHit{ChunkID: 2, RepType: "frame_ocr"})
 	requireThreshold(t, svc, 0.679)
 }
