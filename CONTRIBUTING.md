@@ -20,8 +20,7 @@ For a security problem, do not open an issue. Follow [SECURITY.md](SECURITY.md).
 
 ## Set up
 
-You need Go (the version in `go.mod`), `golangci-lint`, `gocyclo` v0.6.0 and
-Python 3 for the annotator suite.
+To build the binary, install Git, Make and the Go version in `go.mod`.
 
 ```bash
 git clone --recurse-submodules https://github.com/dirstral/dir2mcp.git
@@ -34,8 +33,33 @@ The `dirstral-spec` directory is a git submodule. If you cloned without
 
 ## Check a change
 
+Use Python 3.11 or newer with `venv` and `pip` available to `python3`.
+The first `make check` installs the annotator test dependencies into
+`annotator/.venv-test`.
+
+From the repository root, install the four tools pinned in
+[the Go workflow](.github/workflows/go.yml). Build them with the same Go
+toolchain used for the checks. An older build of `golangci-lint` may fail
+to analyze code loaded by a newer Go compiler.
+
 ```bash
-make check   # the full local gate: Go checks plus the Python annotator suite
+export GOTOOLCHAIN="go$(awk '$1 == "go" { print $2 }' go.mod)"
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.10.1
+go install github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
+go install github.com/gordonklaus/ineffassign@v0.2.0
+go install github.com/client9/misspell/cmd/misspell@v0.3.4
+tools_dir=$(go env GOBIN)
+if [ -z "$tools_dir" ]; then
+  gopath=$(go env GOPATH)
+  tools_dir="${gopath%%:*}/bin"
+fi
+export PATH="$tools_dir:$PATH"
+```
+
+Run the checks in the same shell so the version and PATH settings apply.
+
+```bash
+make check   # Go checks, release and benchmark tests, annotator tests, build
 make fmt     # format the tree in place (the gate only reports, it never rewrites)
 ```
 
