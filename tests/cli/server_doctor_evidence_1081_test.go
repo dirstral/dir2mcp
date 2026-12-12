@@ -69,6 +69,11 @@ func TestServerDoctor1081_BaselineNotComputedYet(t *testing.T) {
 // chunks, the count the daemon registers at load and keys the cache by.
 func seedEmbeddedChunks(t *testing.T, stateDir string, n int) {
 	t.Helper()
+	seedEmbeddedChunksOfType(t, stateDir, n, "raw_text")
+}
+
+func seedEmbeddedChunksOfType(t *testing.T, stateDir string, n int, repType string) {
+	t.Helper()
 	st := store.NewSQLiteStore(filepath.Join(stateDir, "meta.sqlite"))
 	ctx := context.Background()
 	if err := st.Init(ctx); err != nil {
@@ -82,7 +87,7 @@ func seedEmbeddedChunks(t *testing.T, stateDir string, n int) {
 	if err != nil {
 		t.Fatalf("get document: %v", err)
 	}
-	repID, err := st.UpsertRepresentation(ctx, model.Representation{DocID: doc.DocID, RepType: "raw_text", RepHash: "rep-hash"})
+	repID, err := st.UpsertRepresentation(ctx, model.Representation{DocID: doc.DocID, RepType: repType, RepHash: "rep-hash"})
 	if err != nil {
 		t.Fatalf("upsert representation: %v", err)
 	}
@@ -229,5 +234,36 @@ func TestServerDoctor1081_StaleBaselineIsNotPresentedAsCurrent(t *testing.T) {
 	}
 	if strings.Contains(check.Detail, "0.519") {
 		t.Fatalf("stale detail = %q, must not present the cached p90 as the threshold", check.Detail)
+	}
+}
+
+func TestServerDoctor1209_TranscriptQuantile(t *testing.T) {
+	tmp := testutil.TempDir(t)
+	t.Setenv("MISTRAL_API_KEY", "test-key")
+	dir := filepath.Join(tmp, ".dir2mcp")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, ".dir2mcp.yaml"), []byte("rag_evidence_threshold: auto\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seedEmbeddedChunksOfType(t, dir, 2, "transcript-en")
+	writeBaselineCache(t, dir, expectedBaselineKey(t, tmp, 2), 2)
+	// A cache written before the upgrade must not present p90 as current.
+	if c := findCheck(runDoctorChecks(t, tmp), "evidence_threshold"); c == nil || !strings.Contains(c.Detail, "stale") {
+		t.Fatalf("doctor should treat the old threshold as stale: %+v", c)
+	}
+	path := filepath.Join(dir, "evidence_baseline.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.Replace(data, []byte(`{"key":`), []byte(`{"transcript_p25":0.459,"key":`), 1)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := findCheck(runDoctorChecks(t, tmp), "evidence_threshold")
+	if c == nil || !strings.Contains(c.Detail, "cosine threshold 0.459 from the null baseline p25") || !strings.Contains(c.Detail, "p90=0.519") {
+		t.Fatalf("unexpected transcript check: %+v", c)
 	}
 }

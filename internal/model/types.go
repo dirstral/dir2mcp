@@ -115,6 +115,14 @@ const (
 	SkipReasonNoSpeech = "no_speech"
 )
 
+// IsTranscriptRepType reports whether repType is a transcript representation:
+// "transcript", a translation ("transcript-<lang>") or another audio track
+// ("transcript@t<N>", with or without a language suffix).
+func IsTranscriptRepType(repType string) bool {
+	repType = strings.ToLower(strings.TrimSpace(repType))
+	return repType == "transcript" || strings.HasPrefix(repType, "transcript-") || strings.HasPrefix(repType, "transcript@")
+}
+
 type Representation struct {
 	RepID       int64
 	DocID       int64
@@ -1547,19 +1555,22 @@ func (s Stats) MarshalJSON() ([]byte, error) {
 // together, which is what makes it comparable across embedding families where
 // one fixed cosine constant is not (issue #1081).
 //
-// The JSON names are the wire names of dir2mcp_stats.evidence.null_baseline
-// and of the state-dir cache file, so the two cannot drift.
+// The JSON names are shared by dir2mcp_stats.evidence.null_baseline and
+// the baseline object in the state-dir cache. The transcript lower quartile
+// lives outside that object on disk to preserve the closed wire schema.
 type EvidenceBaseline struct {
 	// Probes is the number of probe questions the statistics summarize.
 	Probes int `json:"probes"`
 	// ProbeSet identifies the shipped, versioned probe set. Two baselines are
 	// comparable only when it matches.
 	ProbeSet string `json:"probe_set"`
-	// P50, P90 and Max summarize the top cosine over the probes. P90 is the
-	// statistic the threshold rule applies; Max is reported, never applied.
-	P50 float64 `json:"p50"`
-	P90 float64 `json:"p90"`
-	Max float64 `json:"max"`
+	// P50, P90 and Max summarize the top cosine over the probes. Max is
+	// reported but never applied. On transcript-only indexes the selected
+	// lower quartile is cached separately from the closed MCP summary.
+	TranscriptP25 *float64 `json:"-"`
+	P50           float64  `json:"p50"`
+	P90           float64  `json:"p90"`
+	Max           float64  `json:"max"`
 	// Chunks is the indexed chunk count when the baseline was computed. A
 	// different count invalidates the cached baseline.
 	Chunks int `json:"chunks"`

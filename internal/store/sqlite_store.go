@@ -3575,6 +3575,36 @@ func (s *SQLiteStore) ListActiveRelPaths(ctx context.Context) ([]string, error) 
 	return out, rows.Err()
 }
 
+// EmbeddedCorpusShape supplies the two corpus properties used to validate
+// the evidence cache in doctor. Read both from one snapshot. No chunk text
+// or spans need to be loaded, and the service tracks these counts in memory.
+func (s *SQLiteStore) EmbeddedCorpusShape(ctx context.Context) (chunks int64, transcriptsOnly bool, err error) {
+	db, err := s.ensureReadDB(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	defer s.ReleaseDB()
+	rows, err := db.QueryContext(ctx, `
+		SELECT rep_type, COUNT(*) FROM chunks
+		WHERE deleted = 0 AND embedding_status = 'ok'
+		GROUP BY rep_type`)
+	if err != nil {
+		return 0, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	transcriptsOnly = true
+	for rows.Next() {
+		var repType string
+		var n int64
+		if err := rows.Scan(&repType, &n); err != nil {
+			return 0, false, err
+		}
+		chunks += n
+		transcriptsOnly = transcriptsOnly && model.IsTranscriptRepType(repType)
+	}
+	return chunks, chunks > 0 && transcriptsOnly, rows.Err()
+}
+
 // ListEmbeddedChunkMetadata pages through embedded ("ok") chunks using keyset
 // (seek) pagination: afterChunkID is an exclusive lower bound on chunk_id (pass 0
 // to start), and callers carry the last chunk_id of each page forward as the next

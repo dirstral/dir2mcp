@@ -927,10 +927,10 @@ func evidenceThresholdCheck(ctx context.Context, a *App, cfg config.Config) doct
 		return doctorCheck{Name: name, Status: doctorStatusWarn, Detail: fmt.Sprintf(
 			"cached null baseline unreadable, the daemon recomputes it: %v", err)}
 	}
-	// The service applies a cached baseline only under the exact key it was
-	// computed under (embed identity, text model, probe set, chunk count).
+	// A cache must match the embedding identity, model, probe set, chunk
+	// count and the choice of quantile for the indexed representations.
 	// A cache under any other key is stale: the daemon recomputes it on its
-	// next ask, and the fixed floor applies until then, so the cached p90
+	// next ask, and the fixed floor applies until then, so the cached quantile
 	// must not be shown as the threshold. When the key cannot be built (no
 	// store to count chunks) the cache cannot be verified, and the floor is
 	// reported for the same reason.
@@ -949,7 +949,11 @@ func evidenceThresholdCheck(ctx context.Context, a *App, cfg config.Config) doct
 	case model.EvidenceThresholdSourceConfig:
 		b.WriteString(" pinned by rag.evidence_threshold")
 	case model.EvidenceThresholdSourceAuto:
-		b.WriteString(" from the null baseline p90")
+		if current.TranscriptP25 != nil {
+			b.WriteString(" from the null baseline p25 (transcripts only)")
+		} else {
+			b.WriteString(" from the null baseline p90")
+		}
 	default:
 		b.WriteString(" (fixed floor)")
 	}
@@ -979,12 +983,15 @@ func cachedBaselineStaleness(ctx context.Context, a *App, cfg config.Config, bas
 	if want != "" && baseline.EmbedModel != want {
 		return fmt.Sprintf("stale: model %q, configured %q", baseline.EmbedModel, want)
 	}
-	chunks, reason := storedEmbeddedChunkCount(ctx, a, cfg)
+	chunks, transcriptsOnly, reason := storedEmbeddedCorpusShape(ctx, a, cfg)
 	if reason != "" {
 		return "cannot verify the cache against the index: " + reason
 	}
 	if chunks != int64(baseline.Chunks) {
 		return fmt.Sprintf("stale: computed over %d chunks, the index holds %d", baseline.Chunks, chunks)
+	}
+	if transcriptsOnly != (baseline.TranscriptP25 != nil) {
+		return "stale: the cached quantile does not match the indexed representations"
 	}
 	if expected := retrieval.EvidenceBaselineKey(cfg.Providers().EmbedIdentity(), want, int(chunks)); cachedKey != expected {
 		return "stale: the embed identity changed"
@@ -992,28 +999,27 @@ func cachedBaselineStaleness(ctx context.Context, a *App, cfg config.Config, bas
 	return ""
 }
 
-// storedEmbeddedChunkCount is the number of embedded chunks the store holds,
-// which is the chunk count the daemon registers at load and keys the
-// baseline cache by. reason is non-empty when the count is unavailable.
-func storedEmbeddedChunkCount(ctx context.Context, a *App, cfg config.Config) (int64, string) {
+// Read the count and transcript classification used by retrieval without
+// starting a daemon or loading the vector index.
+func storedEmbeddedCorpusShape(ctx context.Context, a *App, cfg config.Config) (int64, bool, string) {
 	metaPath := filepath.Join(cfg.StateDir, "meta.sqlite")
 	if _, err := os.Stat(metaPath); err != nil {
-		return 0, "no index store"
+		return 0, false, "no index store"
 	}
 	st := a.storeForConfig(cfg)
 	defer func() { _ = st.Close() }()
 	sqliteStore, ok := st.(*store.SQLiteStore)
 	if !ok {
-		return 0, "store is not SQLite-backed"
+		return 0, false, "store is not SQLite-backed"
 	}
 	if err := sqliteStore.Init(ctx); err != nil && !errors.Is(err, model.ErrNotImplemented) {
-		return 0, fmt.Sprintf("initialize store: %v", err)
+		return 0, false, fmt.Sprintf("initialize store: %v", err)
 	}
-	stats, err := sqliteStore.CorpusStats(ctx)
+	chunks, transcriptsOnly, err := sqliteStore.EmbeddedCorpusShape(ctx)
 	if err != nil {
-		return 0, err.Error()
+		return 0, false, err.Error()
 	}
-	return stats.EmbeddedOK, ""
+	return chunks, transcriptsOnly, ""
 }
 
 // resolvedTextEmbedModel is the text embedding model the configuration
