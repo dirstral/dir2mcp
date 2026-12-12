@@ -38,8 +38,11 @@ func StateMachinesMarkdown() string {
 		b.WriteString("| `" + string(s) + "` | `" + ListFilesStatus(string(s)) + "` |\n")
 	}
 	b.WriteString("| any other value | `" + ListFilesStatus("") + "` |\n\n")
+	b.WriteString("A stored `ok` row projects to `pending` until a live\n")
+	b.WriteString("chunk is searchable. A text chunk can be found by BM25 before embedding.\n")
+	b.WriteString("Documents awaiting secret policy re-evaluation remain `pending`.\n\n")
 	b.WriteString("- Persisted corpus stats (`CorpusStats`, read by the `stats` tool and\n  `dir2mcp status`), live documents only:\n")
-	b.WriteString("  `indexed` counts `ok`; `skipped` counts `skipped` and `secret_excluded`;\n")
+	b.WriteString("  `indexed` counts published `ok` rows, `skipped` counts `skipped` and `secret_excluded`,\n")
 	b.WriteString("  `errors` counts `error`; `deleted` counts tombstoned rows of any status.\n")
 	b.WriteString("- `skip_summary` groups `skipped` and `secret_excluded` rows by `skip_reason`.\n\n")
 
