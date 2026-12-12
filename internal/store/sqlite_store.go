@@ -3155,6 +3155,45 @@ func (s *SQLiteStore) ActiveDocCounts(ctx context.Context) (map[string]int64, in
 	return activeDocCountsWith(ctx, db)
 }
 
+// documentLifecycleCounts is the part of CorpusStats that tests whether
+// each live document has a searchable chunk. Keep these totals together so
+// they describe one SQL snapshot.
+type documentLifecycleCounts struct {
+	Scanned, Indexed, Skipped, Deleted, Errors int64
+}
+
+func (s *SQLiteStore) documentLifecycle(ctx context.Context, db *sql.DB) (documentLifecycleCounts, error) {
+	// Share ListFiles' commit guard. Repeated polls of an unchanged corpus
+	// need no per-document lookups. A chunk-only commit invalidates the
+	// totals just like a document change. Listing keys start with prefix or glob.
+	const key = "lifecycle"
+	probe := s.versionProbeDB()
+	epoch, cacheable := s.listCache.begin(ctx, probe)
+	if cacheable {
+		if entry, ok := s.listCache.lookup(epoch, key); ok && entry.lifecycle != nil {
+			return *entry.lifecycle, nil
+		}
+	}
+
+	var counts documentLifecycleCounts
+	err := db.QueryRowContext(ctx, `
+		SELECT
+			COUNT(*) AS scanned,
+			COALESCE(SUM(CASE WHEN deleted = 0 AND (`+publishedDocumentStatus+`) = 'ok' THEN 1 ELSE 0 END), 0) AS indexed,
+			COALESCE(SUM(CASE WHEN deleted = 0 AND status IN ('skipped', 'secret_excluded') THEN 1 ELSE 0 END), 0) AS skipped,
+			COALESCE(SUM(CASE WHEN deleted = 1 THEN 1 ELSE 0 END), 0) AS deleted,
+			COALESCE(SUM(CASE WHEN deleted = 0 AND status = 'error' THEN 1 ELSE 0 END), 0) AS errors
+		FROM documents`,
+	).Scan(&counts.Scanned, &counts.Indexed, &counts.Skipped, &counts.Deleted, &counts.Errors)
+	if err != nil {
+		return documentLifecycleCounts{}, err
+	}
+	if cacheable {
+		s.listCache.store(ctx, probe, epoch, key, listFilesCacheEntry{lifecycle: &counts})
+	}
+	return counts, nil
+}
+
 // CorpusStats returns aggregate corpus/indexing counters derived from SQLite.
 // It performs several independent SQL queries (counting documents by type,
 // scanning/indexed/skipped/etc., representations, chunks, etc.) outside of a
@@ -3165,7 +3204,9 @@ func (s *SQLiteStore) ActiveDocCounts(ctx context.Context) (map[string]int64, in
 // monitoring and CLI status fallbacks. Callers requiring strict consistency
 // would need to run the queries in one transaction or acquire a snapshot/lock.
 func (s *SQLiteStore) CorpusStats(ctx context.Context) (model.CorpusStats, error) {
-	db, err := s.ensureDB(ctx)
+	// Readiness can touch one chunk per document. Keep these SELECTs off
+	// the writer connection so observing progress cannot stall ingestion.
+	db, err := s.ensureReadDB(ctx)
 	if err != nil {
 		return model.CorpusStats{}, err
 	}
@@ -3181,18 +3222,12 @@ func (s *SQLiteStore) CorpusStats(ctx context.Context) (model.CorpusStats, error
 	stats.DocCounts = counts
 	stats.TotalDocs = total
 
-	err = db.QueryRowContext(ctx, `
-		SELECT
-			COUNT(*) AS scanned,
-			COALESCE(SUM(CASE WHEN deleted = 0 AND (`+publishedDocumentStatus+`) = 'ok' THEN 1 ELSE 0 END), 0) AS indexed,
-			COALESCE(SUM(CASE WHEN deleted = 0 AND status IN ('skipped', 'secret_excluded') THEN 1 ELSE 0 END), 0) AS skipped,
-			COALESCE(SUM(CASE WHEN deleted = 1 THEN 1 ELSE 0 END), 0) AS deleted,
-			COALESCE(SUM(CASE WHEN deleted = 0 AND status = 'error' THEN 1 ELSE 0 END), 0) AS errors
-		FROM documents`,
-	).Scan(&stats.Scanned, &stats.Indexed, &stats.Skipped, &stats.Deleted, &stats.Errors)
+	lifecycle, err := s.documentLifecycle(ctx, db)
 	if err != nil {
 		return model.CorpusStats{}, err
 	}
+	stats.Scanned, stats.Indexed, stats.Skipped = lifecycle.Scanned, lifecycle.Indexed, lifecycle.Skipped
+	stats.Deleted, stats.Errors = lifecycle.Deleted, lifecycle.Errors
 
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM representations WHERE deleted = 0`).Scan(&stats.Representations); err != nil {
 		return model.CorpusStats{}, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/dirstral/dir2mcp/internal/model"
 	"github.com/dirstral/dir2mcp/internal/store"
@@ -175,4 +176,47 @@ func TestDocumentReadinessRequiresALiveChunk(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("pending")
+}
+
+// CorpusStats must see the last published chunk while ingest is replacing it.
+// A chunk-only commit changes readiness without changing a document row.
+func TestCorpusStats_ReadinessDuringWrite(t *testing.T) {
+	ctx := t.Context()
+	st := newTestStore(t)
+	chunkID := seedDocWithPendingChunk(ctx, t, st, "notes.md", "ok")
+	db, _, _, err := st.HandlesForTest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "UPDATE chunks SET deleted = 1 WHERE chunk_id = ?", chunkID); err != nil {
+		t.Fatal(err)
+	}
+
+	expect := func(want int64) {
+		t.Helper()
+		readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		stats, err := st.CorpusStats(readCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.Scanned != 1 || stats.Indexed != want || stats.ChunksTotal != want {
+			t.Fatalf("want one document and %d indexed with live chunks, got %+v", want, stats)
+		}
+	}
+	expect(1)
+	expect(1) // repeat in the same data_version epoch
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	expect(0)
+	if _, err := db.ExecContext(ctx, "UPDATE chunks SET deleted = 0 WHERE chunk_id = ?", chunkID); err != nil {
+		t.Fatal(err)
+	}
+	expect(1)
 }
