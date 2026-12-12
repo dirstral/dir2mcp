@@ -1163,9 +1163,12 @@ func startIngestWorker(runCtx context.Context, readOnly bool, ing interface {
 			defer bgWG.Done()
 		}
 		defer close(ingestErrCh)
-		// mode is already set at creation time; just mark running state
-		indexingState.SetRunning(true)
-		defer indexingState.SetRunning(false)
+		// A state-aware ingestor owns the flag under its writer lock. Clearing
+		// it again here could mark an already-running safety rescan idle.
+		if _, ok := ing.(indexingStateAware); !ok {
+			indexingState.SetRunning(true)
+			defer indexingState.SetRunning(false)
+		}
 		runErr := ing.Run(runCtx)
 		if errors.Is(runErr, model.ErrNotImplemented) {
 			ingestErrCh <- nil
@@ -1182,9 +1185,9 @@ type watchable interface {
 }
 
 // startWatchWorker launches the continuous-sync worker in the background when
-// ingest.watch is enabled and the ingestor supports it. It runs concurrently
-// with the initial scan; processDocument hash-diffs, so any overlap is a cheap
-// no-op. Watcher failures are non-fatal — the watcher's own periodic safety
+// ingest.watch is enabled and the ingestor supports it. The watcher collects
+// changes during the initial scan and serializes writes with that scan.
+// Watcher failures are non-fatal — the watcher's own periodic safety
 // rescan reconciles drift — so a setup error is logged rather than terminating
 // the server.
 //

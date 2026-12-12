@@ -107,7 +107,7 @@ test:
 # across goroutines now, and the regression test for that ordering is only a
 # durable guard if it keeps running under the race detector.
 test-race:
-	CGO_ENABLED=1 go test -race ./internal/cli/... ./internal/index/... ./tests/cli ./tests/index ./tests/mcp ./tests/store
+	CGO_ENABLED=1 go test -race ./internal/cli/... ./internal/index/... ./tests/cli ./tests/index ./tests/ingest ./tests/mcp ./tests/store
 
 test-release-tools:
 	cd scripts && python3 -m unittest discover -p 'test_*.py'

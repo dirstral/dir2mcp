@@ -33,6 +33,7 @@ import (
 	"github.com/dirstral/dir2mcp/internal/store"
 	"github.com/dirstral/dir2mcp/internal/subexport"
 	"github.com/dirstral/dir2mcp/internal/subtitle"
+	"golang.org/x/sync/semaphore"
 )
 
 // annotationChunk* constants mirror the hardcoded parameters previously
@@ -55,6 +56,11 @@ const (
 )
 
 type Service struct {
+	// indexWriter serializes scans, watch jobs and staged imports. A single
+	// permit protects the per-document state and the entire read-to-publish
+	// interval. Waiting writers can be cancelled even during a long scan.
+	writerOnce    sync.Once
+	indexWriter   *semaphore.Weighted
 	cfg           config.Config
 	store         model.Store
 	indexingState *appstate.IndexingState
@@ -2048,6 +2054,10 @@ func (s *Service) SetQualityGate(gate *quality.Gate) {
 
 // ProcessDocument exposes single-document processing for external tests.
 func (s *Service) ProcessDocument(ctx context.Context, f DiscoveredFile, secretPatterns *secretmatch.Matcher, forceReindex bool) error {
+	if err := s.writer().Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer s.writer().Release(1)
 	return s.processDocument(ctx, f, secretPatterns, forceReindex, nil)
 }
 
@@ -2109,41 +2119,48 @@ func (s *Service) ClearOCRCache() error {
 	return os.RemoveAll(cacheDir)
 }
 
+// writer is also available on a zero-value Service.
+func (s *Service) writer() *semaphore.Weighted {
+	s.writerOnce.Do(func() { s.indexWriter = semaphore.NewWeighted(1) })
+	return s.indexWriter
+}
+
 func (s *Service) Run(ctx context.Context) error {
-	if s.indexingState != nil {
-		s.indexingState.SetMode(appstate.ModeIncremental)
-		s.indexingState.SetRunning(true)
-		defer s.indexingState.SetRunning(false)
-	}
-	return s.runScan(ctx)
+	return s.runScan(ctx, appstate.ModeIncremental)
 }
 
 func (s *Service) Reindex(ctx context.Context) error {
-	// A reindex moves the vector index aside, so the editorial apply step at the
-	// end of this scan writes every editorial representation again (SPEC
-	// §7.11.3). Marked here because the reindex command runs with no indexing
-	// state.
-	s.editorial.reindexing.Store(true)
-	defer s.editorial.reindexing.Store(false)
-	s.markEditorialRebuildPending()
-	if s.indexingState != nil {
-		s.indexingState.SetMode(appstate.ModeFull)
-		s.indexingState.SetRunning(true)
-		defer s.indexingState.SetRunning(false)
-	}
-	return s.runScan(ctx)
+	return s.runScan(ctx, appstate.ModeFull)
 }
 
-func (s *Service) runScan(ctx context.Context) error {
+func (s *Service) runScan(ctx context.Context, mode string) error {
 	if s.store == nil {
 		return errors.New("ingest store is not configured")
 	}
-	// A scan writes documents. The staged-import poller takes this lock
-	// exclusively, so it never applies an import while a scan (initial,
-	// reindex, watch rescan) writes (SPEC §7.11.1, one writer).
-	s.editorial.writeMu.RLock()
-	defer s.editorial.writeMu.RUnlock()
+	if err := s.writer().Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer s.writer().Release(1)
 	defer s.editorial.scansDone.Add(1)
+
+	// Change scan state only after acquiring the writer. A queued rescan must
+	// never reset another scan's counters or clear its running flag (#1153).
+	if mode == appstate.ModeFull {
+		// Reindex can run without an indexing state. The editorial pass still
+		// has to rebuild the retained records after the vector index moves.
+		s.editorial.reindexing.Store(true)
+		defer s.editorial.reindexing.Store(false)
+		s.markEditorialRebuildPending()
+	}
+	if s.indexingState != nil {
+		s.indexingState.SetMode(mode)
+		s.indexingState.SetRunning(true)
+		defer s.indexingState.SetRunning(false)
+	}
+	return s.scan(ctx)
+}
+
+func (s *Service) scan(ctx context.Context) error {
 	// SPEC §8.2.4: the route-fallback gate reads one index per scan.
 	s.loadRouteFallbackIndex(ctx)
 	defer s.clearRouteFallbackIndex()
