@@ -2361,7 +2361,9 @@ func writeCorpusSnapshotPending(ctx context.Context, stateDir string, st model.S
 
 // writeCorpusSnapshotTimed is writeCorpusSnapshotPending that also reports how
 // long the store aggregate took, for the writer loop's spacing (#1181). The
-// duration is zero when the snapshot could not be built.
+// duration is reported on an error too: a failed write or a failed aggregate
+// still paid for the aggregate, and repeated failures must not undo the
+// spacing.
 func writeCorpusSnapshotTimed(ctx context.Context, stateDir string, st model.Store, indexingState *appstate.IndexingState, stderr io.Writer, emitter *ndjsonEmitter) (int64, time.Duration, error) {
 	path := filepath.Join(stateDir, "corpus.json")
 	file := corpusFileStateFor(path)
@@ -2370,13 +2372,13 @@ func writeCorpusSnapshotTimed(ctx context.Context, stateDir string, st model.Sto
 
 	snapshot, err := buildCorpusSnapshot(ctx, st, indexingState, stderr, emitter)
 	if err != nil {
-		return 0, 0, err
+		return 0, snapshot.aggregateTook, err
 	}
 	emitProgressEvents(emitter, runProgressCounters(indexingState, snapshot.Indexing))
 
 	raw, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
-		return 0, 0, fmt.Errorf("marshal corpus snapshot: %w", err)
+		return 0, snapshot.aggregateTook, fmt.Errorf("marshal corpus snapshot: %w", err)
 	}
 
 	// Owner-only: this lives under the state directory and carries the corpus
@@ -2384,7 +2386,7 @@ func writeCorpusSnapshotTimed(ctx context.Context, stateDir string, st model.Sto
 	// shape rather than a public artifact (#726). atomicWriteFile chmods the
 	// temp file before the rename, so the mode is never briefly wider.
 	if err := atomicWriteFile(path, raw, statefs.FileMode); err != nil {
-		return 0, 0, fmt.Errorf("write corpus snapshot: %w", err)
+		return 0, snapshot.aggregateTook, fmt.Errorf("write corpus snapshot: %w", err)
 	}
 	file.queued.Store(snapshot.Indexing.EmbeddedPending > 0)
 	return snapshot.Indexing.EmbeddedPending, snapshot.aggregateTook, nil
@@ -2467,7 +2469,9 @@ func buildCorpusSnapshot(ctx context.Context, st model.Store, indexingState *app
 	corpusStats, aggregateRan, err := collectCorpusStats(ctx, st, stderr, emitter)
 	aggregateTook := time.Since(aggregateStart)
 	if err != nil {
-		return corpusSnapshot{}, err
+		// The cost was paid even though the aggregate failed: keep it, so a
+		// store that fails slowly is still spaced (#1181).
+		return corpusSnapshot{aggregateTook: aggregateTook}, err
 	}
 
 	docCounts := corpusStats.DocCounts

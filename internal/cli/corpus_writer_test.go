@@ -865,13 +865,66 @@ func TestNextSnapshotDelay_1181(t *testing.T) {
 type slowStatsStore struct {
 	drainingCorpusStore
 	delay time.Duration
+	fail  bool
 	calls atomic.Int64
 }
 
 func (s *slowStatsStore) CorpusStats(ctx context.Context) (model.CorpusStats, error) {
 	s.calls.Add(1)
 	time.Sleep(s.delay)
+	if s.fail {
+		return model.CorpusStats{}, errors.New("aggregate failed")
+	}
 	return s.drainingCorpusStore.CorpusStats(ctx)
+}
+
+// countStatsCalls runs the writer loop on store with a 1 ms interval for about
+// 1.2 s and returns how many times it ran the aggregate.
+func countStatsCalls(t *testing.T, stateDir string, store *slowStatsStore) int64 {
+	t.Helper()
+	idxState := appstate.NewIndexingState(appstate.ModeIncremental)
+	idxState.SetRunning(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runCorpusWriterWithInterval(ctx, stateDir, store, idxState, io.Discard, nil, time.Millisecond)
+	}()
+	waitForCondition(t, 2*time.Second, func() bool { return store.calls.Load() >= 1 })
+	time.Sleep(1200 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("corpus writer goroutine did not exit after cancel")
+	}
+	return store.calls.Load()
+}
+
+// TestRunCorpusWriterWithInterval_FailedSnapshotsStaySpaced_1181 pins that a
+// failure does not undo the spacing. The aggregate was paid for whether the
+// write after it failed or the aggregate itself failed, and the writer
+// retries a failed write on every tick, so a zero duration there would run
+// the expensive aggregate back to back for as long as the failure lasts.
+func TestRunCorpusWriterWithInterval_FailedSnapshotsStaySpaced_1181(t *testing.T) {
+	t.Run("the write fails", func(t *testing.T) {
+		// A regular file where the state directory should be: every write fails.
+		stateDir := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(stateDir, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store := &slowStatsStore{delay: 300 * time.Millisecond}
+		store.setStats(model.CorpusStats{DocCounts: map[string]int64{"md": 1}, TotalDocs: 1})
+		if got := countStatsCalls(t, stateDir, store); got > 2 {
+			t.Fatalf("CorpusStats ran %d times in about 1.2 s while every write failed; want the 6 s spacing kept", got)
+		}
+	})
+	t.Run("the aggregate fails", func(t *testing.T) {
+		store := &slowStatsStore{delay: 300 * time.Millisecond, fail: true}
+		if got := countStatsCalls(t, t.TempDir(), store); got > 2 {
+			t.Fatalf("CorpusStats ran %d times in about 1.2 s while it kept failing; want the 6 s spacing kept", got)
+		}
+	})
 }
 
 // TestRunCorpusWriterWithInterval_SlowSnapshotStretchesTheWait_1181 pins that a
