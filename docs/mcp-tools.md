@@ -146,6 +146,13 @@ A citation of a synopsis hit says so, for example
 `[news.mp4 › generated synopsis]`. A client must not show it as a transcript
 quote or as an editor annotation.
 
+### Document titles in hits and citations
+
+When a document has a title, search hits and the structured citations in
+`ask` carry it in `title` as soon as the embedding worker indexes the chunk.
+The field is omitted for untitled documents. Use `rel_path` and `span` to
+open the source, since several documents can share a title.
+
 ### Inline citation tags in an answer
 
 An `ask` answer cites inline with the bracketed tag of the context block the

@@ -100,3 +100,52 @@ func assertUpsertEmptyTitlePreserves(t *testing.T, ctx context.Context, st *stor
 		t.Errorf("size_bytes update did not propagate: got %d", got.SizeBytes)
 	}
 }
+
+// The embedding worker publishes its task metadata directly. A title that
+// appears only on preload changes both citations and the prompt on restart.
+func TestEmbeddingTaskTitleMatchesPreload(t *testing.T) {
+	for _, tc := range []struct{ name, title string }{
+		{"titled", "Upper Rhine — crossings"},
+		{"untitled", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st, path := newContextStore(t)
+			if err := st.UpsertDocument(ctx, model.Document{
+				RelPath: path, DocType: "md", SourceType: "local", Status: "ok", Title: tc.title,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			insertChunk(t, st, path, 0, model.Chunk{Text: "Bridges", TextHash: "a"})
+
+			pending, err := st.NextPending(ctx, 1, "text")
+			if err != nil || len(pending) != 1 {
+				t.Fatalf("NextPending returned %d tasks, %v", len(pending), err)
+			}
+			byRep, err := st.PendingChunkTasksByRep(ctx, pending[0].RepID, "text")
+			if err != nil || len(byRep) != 1 {
+				t.Fatalf("PendingChunkTasksByRep returned %d tasks, %v", len(byRep), err)
+			}
+			id := pending[0].Metadata.ChunkID
+			byID, _, err := st.ChunkTaskByID(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.MarkEmbedded(ctx, []uint64{id}); err != nil {
+				t.Fatal(err)
+			}
+			preload, err := st.ListEmbeddedChunkMetadata(ctx, "text", 1, 0)
+			if err != nil || len(preload) != 1 {
+				t.Fatalf("preload returned %d tasks, %v", len(preload), err)
+			}
+
+			for source, task := range map[string]model.ChunkTask{
+				"pending": pending[0], "representation": byRep[0], "by ID": byID, "preload": preload[0],
+			} {
+				if got := task.Metadata.ToSearchHit().Title; got != tc.title {
+					t.Errorf("%s title = %q, want %q", source, got, tc.title)
+				}
+			}
+		})
+	}
+}
