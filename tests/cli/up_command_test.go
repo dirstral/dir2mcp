@@ -88,7 +88,7 @@ func TestUpCreatesSecretTokenAndConnectionFile(t *testing.T) {
 	app := cli.NewAppWithIO(&stdout, &stderr)
 
 	withWorkingDir(t, tmp, func() {
-		code := runUpUntilServing(t, app, []string{"up", "--listen", "127.0.0.1:0"}, raceScaled(2*time.Second))
+		code := runUpUntilServing(t, app, []string{"up", "--listen", "127.0.0.1:0"})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -179,7 +179,7 @@ func TestUpBannerPrintsRegistrationHintWithUniqueName(t *testing.T) {
 	app := cli.NewAppWithIO(&stdout, &stderr)
 
 	withWorkingDir(t, tmp, func() {
-		code := runUpUntilServing(t, app, []string{"up", "--listen", "127.0.0.1:0"}, raceScaled(2*time.Second))
+		code := runUpUntilServing(t, app, []string{"up", "--listen", "127.0.0.1:0"})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -243,7 +243,7 @@ func TestUpSupportsGlobalDirAndStateDirFlags(t *testing.T) {
 			"--state-dir", stateDir,
 			"up",
 			"--listen", "127.0.0.1:0",
-		}, raceScaled(2*time.Second))
+		})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -335,7 +335,7 @@ func TestUpTLSConnectionURLUsesHTTPS(t *testing.T) {
 			"--listen", "127.0.0.1:0",
 			"--tls-cert", certPath,
 			"--tls-key", keyPath,
-		}, raceScaled(2*time.Second))
+		})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -371,7 +371,7 @@ func TestUpWarnsAboutFacilitatorTokenConflict(t *testing.T) {
 			"--listen", "127.0.0.1:0",
 			"--x402-facilitator-token-file", tokenPath,
 			"--x402-facilitator-token", "ignored",
-		}, raceScaled(2*time.Second))
+		})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -648,7 +648,7 @@ func TestUpJSONConnectionEventIncludesTokenSourceForFileAuth(t *testing.T) {
 			"file:" + customTokenPath,
 			"--listen",
 			"127.0.0.1:0",
-		}, raceScaled(2*time.Second))
+		})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -713,7 +713,7 @@ func TestUpJSONPreloadErrorEmitsWarningEvent(t *testing.T) {
 	})
 
 	withWorkingDir(t, tmp, func() {
-		code := runUpUntilServing(t, app, []string{"up", "--json", "--listen", "127.0.0.1:0"}, raceScaled(2*time.Second))
+		code := runUpUntilServing(t, app, []string{"up", "--json", "--listen", "127.0.0.1:0"})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -837,7 +837,7 @@ func TestUpDefaultListenStaysLoopbackWhenNotPublic(t *testing.T) {
 	app := cli.NewAppWithIO(&stdout, &stderr)
 
 	withWorkingDir(t, tmp, func() {
-		code := runUpUntilServing(t, app, []string{"up"}, raceScaled(2*time.Second))
+		code := runUpUntilServing(t, app, []string{"up"})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -865,7 +865,7 @@ func TestUpPublicWithoutListenBindsAllInterfaces(t *testing.T) {
 	app := cli.NewAppWithIO(&stdout, &stderr)
 
 	withWorkingDir(t, tmp, func() {
-		code := runUpUntilServing(t, app, []string{"up", "--public"}, raceScaled(2*time.Second))
+		code := runUpUntilServing(t, app, []string{"up", "--public"})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -941,7 +941,7 @@ func TestUpPublicAuthNoneAllowedWithForceInsecure(t *testing.T) {
 	app := cli.NewAppWithIO(&stdout, &stderr)
 
 	withWorkingDir(t, tmp, func() {
-		code := runUpUntilServing(t, app, []string{"up", "--public", "--auth", "none", "--force-insecure", "--json"}, raceScaled(2*time.Second))
+		code := runUpUntilServing(t, app, []string{"up", "--public", "--auth", "none", "--force-insecure", "--json"})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -999,7 +999,7 @@ func TestUpX402OnAllowsMissingFields(t *testing.T) {
 			"--x402", "on",
 			"--listen", "127.0.0.1:0",
 			"--json",
-		}, raceScaled(2*time.Second))
+		})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -1041,7 +1041,7 @@ func TestUpPublicRespectsExplicitListen(t *testing.T) {
 	app := cli.NewAppWithIO(&stdout, &stderr)
 
 	withWorkingDir(t, tmp, func() {
-		code := runUpUntilServing(t, app, []string{"up", "--public", "--listen", "127.0.0.1:0"}, raceScaled(2*time.Second))
+		code := runUpUntilServing(t, app, []string{"up", "--public", "--listen", "127.0.0.1:0"})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -1069,7 +1069,7 @@ func TestUpPublicNDJSONServerStartedIncludesPublicField(t *testing.T) {
 	app := cli.NewAppWithIO(&stdout, &stderr)
 
 	withWorkingDir(t, tmp, func() {
-		code := runUpUntilServing(t, app, []string{"up", "--public", "--json", "--read-only"}, raceScaled(2*time.Second))
+		code := runUpUntilServing(t, app, []string{"up", "--public", "--json", "--read-only"})
 		if code != 0 {
 			t.Fatalf("unexpected exit code: got=%d stderr=%s", code, stderr.String())
 		}
@@ -1268,12 +1268,13 @@ func TestCapturingIngestorReindexErrorOnMissingConfig(t *testing.T) {
 	}
 }
 
-// runUpUntilServing runs `up` until it serves (connection.json names a URL),
-// lets it serve for serveWindow, and then stops it. It returns up's exit code,
-// also when up exits by itself first (a test that expects a startup failure).
-// The window starts only once up serves: a fixed deadline from the start let a
-// slow Windows runner spend the whole window in store init.
-func runUpUntilServing(t *testing.T, app *cli.App, args []string, serveWindow time.Duration) int {
+// runUpUntilServing waits for up to publish a connection URL, then cancels
+// it and waits for shutdown before the caller reads the output. These tests
+// check startup. Only the deadline for reaching it needs to scale on slow
+// runners. A fixed delay after startup adds minutes under -race and lets
+// the background evidence warmer contact the configured provider.
+// Return startup errors directly so tests can also check failure paths.
+func runUpUntilServing(t *testing.T, app *cli.App, args []string) int {
 	t.Helper()
 	stateDir := ".dir2mcp"
 	for i, a := range args {
@@ -1292,6 +1293,9 @@ func runUpUntilServing(t *testing.T, app *cli.App, args []string, serveWindow ti
 	for {
 		select {
 		case code := <-done:
+			if code == 0 {
+				t.Fatal("up exited successfully before the test observed a connection URL")
+			}
 			return code
 		case <-startDeadline:
 			cancel()
@@ -1300,11 +1304,6 @@ func runUpUntilServing(t *testing.T, app *cli.App, args []string, serveWindow ti
 			return -1
 		case <-tick.C:
 			if connectionServing(connectionPath) {
-				select {
-				case code := <-done:
-					return code
-				case <-time.After(serveWindow):
-				}
 				cancel()
 				return <-done
 			}

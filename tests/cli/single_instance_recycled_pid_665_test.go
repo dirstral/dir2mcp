@@ -45,9 +45,7 @@ func TestForegroundStartsOverRecycledPid(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	app := cli.NewAppWithIO(&stdout, &stderr)
 	withWorkingDir(t, tmp, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), raceScaled(2*time.Second))
-		defer cancel()
-		code := app.RunWithContext(ctx, []string{"up", "--foreground", "--listen", "127.0.0.1:0"})
+		code := runUpUntilServing(t, app, []string{"up", "--foreground", "--listen", "127.0.0.1:0"})
 		if code != 0 {
 			t.Fatalf("foreground up refused to start over a recycled pid: code=%d stderr=%s", code, stderr.String())
 		}

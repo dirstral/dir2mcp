@@ -2,8 +2,16 @@
 
 package tests
 
-import "time"
+import (
+	"runtime"
+	"time"
+)
 
-// raceScaled is the identity outside `-race` builds; see the race-tagged variant
-// for why deadlines are expanded when the race detector is enabled.
-func raceScaled(d time.Duration) time.Duration { return d }
+// Windows runners can take longer to flush SQLite writes. Match the CLI
+// tests' allowance there. The race build has its own, larger multiplier.
+func raceScaled(d time.Duration) time.Duration {
+	if runtime.GOOS == "windows" {
+		return 4 * d
+	}
+	return d
+}

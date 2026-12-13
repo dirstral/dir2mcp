@@ -3,6 +3,8 @@ package tests
 import (
 	"os"
 	"testing"
+
+	keyring "github.com/zalando/go-keyring"
 )
 
 // TestMain keeps this package's `up` command tests hermetic by disabling the
@@ -13,6 +15,10 @@ import (
 // dependent flakiness. The probe logic is unit-tested directly in internal/cli
 // (TestProbeEmbedProvider).
 func TestMain(m *testing.M) {
+	// Clearing an environment variable still lets config find a developer's
+	// saved credential. Use an empty in-memory keyring for in-process CLI
+	// tests. tests/config covers the precedence of stored credentials.
+	keyring.MockInit()
 	if os.Getenv("DIR2MCP_SKIP_EMBED_PROBE") == "" {
 		_ = os.Setenv("DIR2MCP_SKIP_EMBED_PROBE", "1")
 	}

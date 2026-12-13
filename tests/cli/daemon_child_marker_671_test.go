@@ -2,12 +2,10 @@ package tests
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dirstral/dir2mcp/internal/cli"
 	"github.com/dirstral/dir2mcp/tests/testutil"
@@ -45,9 +43,7 @@ func TestForegroundIgnoresUnverifiedDaemonMarker(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	app := cli.NewAppWithIO(&stdout, &stderr)
 	withWorkingDir(t, tmp, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), raceScaled(2*time.Second))
-		defer cancel()
-		if code := app.RunWithContext(ctx, []string{"up", "--foreground", "--listen", "127.0.0.1:0"}); code != 0 {
+		if code := runUpUntilServing(t, app, []string{"up", "--foreground", "--listen", "127.0.0.1:0"}); code != 0 {
 			t.Fatalf("foreground up failed: code=%d stderr=%s", code, stderr.String())
 		}
 	})
@@ -95,9 +91,7 @@ func TestForegroundHonoursVerifiedDaemonHandshake(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	app := cli.NewAppWithIO(&stdout, &stderr)
 	withWorkingDir(t, tmp, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), raceScaled(2*time.Second))
-		defer cancel()
-		if code := app.RunWithContext(ctx, []string{"up", "--foreground", "--listen", "127.0.0.1:0"}); code != 0 {
+		if code := runUpUntilServing(t, app, []string{"up", "--foreground", "--listen", "127.0.0.1:0"}); code != 0 {
 			t.Fatalf("foreground up failed: code=%d stderr=%s", code, stderr.String())
 		}
 	})
@@ -143,9 +137,7 @@ func TestDaemonHandshakeIsSingleUse(t *testing.T) {
 	// First run: a real daemon child, which consumes the handshake.
 	firstApp := cli.NewAppWithIO(&bytes.Buffer{}, &bytes.Buffer{})
 	withWorkingDir(t, tmp, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), raceScaled(2*time.Second))
-		defer cancel()
-		if code := firstApp.RunWithContext(ctx, []string{"up", "--foreground", "--listen", "127.0.0.1:0"}); code != 0 {
+		if code := runUpUntilServing(t, firstApp, []string{"up", "--foreground", "--listen", "127.0.0.1:0"}); code != 0 {
 			t.Fatalf("first foreground up failed")
 		}
 	})
@@ -153,13 +145,15 @@ func TestDaemonHandshakeIsSingleUse(t *testing.T) {
 		t.Fatal("a verified handshake must be consumed")
 	}
 
+	// Only a connection published by the second run can prove readiness.
+	if err := os.Remove(filepath.Join(stateDir, "connection.json")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	// Second run with the very same environment: the role is gone.
 	var stderr bytes.Buffer
 	secondApp := cli.NewAppWithIO(&bytes.Buffer{}, &stderr)
 	withWorkingDir(t, tmp, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), raceScaled(2*time.Second))
-		defer cancel()
-		if code := secondApp.RunWithContext(ctx, []string{"up", "--foreground", "--listen", "127.0.0.1:0"}); code != 0 {
+		if code := runUpUntilServing(t, secondApp, []string{"up", "--foreground", "--listen", "127.0.0.1:0"}); code != 0 {
 			t.Fatalf("second foreground up failed: stderr=%s", stderr.String())
 		}
 	})

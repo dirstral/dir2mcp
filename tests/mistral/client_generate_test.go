@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dirstral/dir2mcp/internal/mistral"
@@ -179,36 +180,38 @@ func TestGenerate_ValidatesPrompt(t *testing.T) {
 }
 
 func TestGenerate_UsesConfiguredGenerationTimeoutWithCustomHTTPClient(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(20 * time.Millisecond)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"choices": []map[string]any{{"message": map[string]any{"content": "slow ok"}}},
-		})
-	}))
-	defer server.Close()
+	// Run both timers on the same virtual clock. A real HTTP server can
+	// return success before the timeout goroutine runs on a busy machine.
+	synctest.Test(t, func(t *testing.T) {
+		client := mistral.NewClient("http://example.test", "test-key")
+		client.GenerationTimeout = 5 * time.Millisecond
+		client.HTTPClient = &http.Client{
+			Timeout: 2 * time.Second,
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				defer func() { _ = r.Body.Close() }()
+				time.Sleep(20 * time.Millisecond)
+				if err := r.Context().Err(); err != nil {
+					return nil, err
+				}
+				return newJSONResponse(http.StatusOK, `{"choices":[{"message":{"content":"slow ok"}}]}`), nil
+			}),
+		}
 
-	client := mistral.NewClient(server.URL, "test-key")
-	// Custom client would previously bypass GenerationTimeout.
-	client.HTTPClient = &http.Client{
-		Timeout:   2 * time.Second,
-		Transport: http.DefaultTransport,
-	}
-	client.GenerationTimeout = 5 * time.Millisecond
-
-	_, err := client.Generate(context.Background(), "timeout please")
-	if err == nil {
-		t.Fatal("expected timeout error")
-	}
-	var providerErr *model.ProviderError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("expected ProviderError, got %T", err)
-	}
-	if providerErr.Code != "MISTRAL_FAILED" || !providerErr.Retryable {
-		t.Fatalf("unexpected provider error: %#v", providerErr)
-	}
-	if providerErr.Cause == nil || !strings.Contains(providerErr.Cause.Error(), "Client.Timeout") {
-		t.Fatalf("expected timeout cause, got: %v", providerErr.Cause)
-	}
+		_, err := client.Generate(context.Background(), "timeout please")
+		if err == nil {
+			t.Fatal("expected timeout error")
+		}
+		var providerErr *model.ProviderError
+		if !errors.As(err, &providerErr) {
+			t.Fatalf("expected ProviderError, got %T", err)
+		}
+		if providerErr.Code != "MISTRAL_FAILED" || !providerErr.Retryable {
+			t.Fatalf("unexpected provider error: %#v", providerErr)
+		}
+		if providerErr.Cause == nil || !strings.Contains(providerErr.Cause.Error(), "Client.Timeout") {
+			t.Fatalf("expected timeout cause, got: %v", providerErr.Cause)
+		}
+	})
 }
 
 func TestGenerate_UsesConfiguredChatModelInRequest(t *testing.T) {

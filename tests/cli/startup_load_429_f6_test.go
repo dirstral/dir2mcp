@@ -295,9 +295,7 @@ func TestUpEmbeddedChunkMetadataPreloadPagesInBulk(t *testing.T) {
 	})
 
 	withWorkingDir(t, tmp, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), raceScaled(2*time.Second))
-		defer cancel()
-		if code := app.RunWithContext(ctx, []string{"up", "--listen", "127.0.0.1:0"}); code != 0 {
+		if code := runUpUntilServing(t, app, []string{"up", "--listen", "127.0.0.1:0"}); code != 0 {
 			t.Fatalf("up exit code: got=%d want=0 stderr=%s", code, stderr.String())
 		}
 	})

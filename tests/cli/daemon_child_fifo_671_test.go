@@ -36,18 +36,31 @@ func TestDaemonHandshakePathCannotHangStartup(t *testing.T) {
 	app := cli.NewAppWithIO(&stdout, &stderr)
 	done := make(chan int, 1)
 	withWorkingDir(t, tmp, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), raceScaled(2*time.Second))
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		go func() { done <- app.RunWithContext(ctx, []string{"up", "--foreground", "--listen", "127.0.0.1:0"}) }()
-		select {
-		case code := <-done:
-			if code != 0 {
-				t.Fatalf("foreground up failed: code=%d stderr=%s", code, stderr.String())
+		// Stop only after startup. The independent deadline must still
+		// bound a blocking FIFO read, which cannot observe cancellation.
+		deadline := time.After(raceScaled(30 * time.Second))
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		ready := false
+		for {
+			select {
+			case code := <-done:
+				if code != 0 || !ready {
+					t.Fatalf("foreground up failed: ready=%v code=%d stderr=%s", ready, code, stderr.String())
+				}
+				return
+			case <-deadline:
+				t.Fatal("startup blocked on the handshake path; the read must not wait for a FIFO writer")
+			case <-tick.C:
+				if connectionServing(filepath.Join(tmp, ".dir2mcp", "connection.json")) {
+					ready = true
+					tick.Stop()
+					cancel()
+				}
 			}
-		case <-time.After(raceScaled(30 * time.Second)):
-			// Deliberately bounded here rather than left to the package
-			// timeout: a blocking read on the FIFO never returns.
-			t.Fatal("startup blocked on the handshake path; the read must not wait for a FIFO writer")
 		}
 	})
 
