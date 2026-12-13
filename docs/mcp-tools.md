@@ -150,9 +150,10 @@ quote or as an editor annotation.
 
 Search hits and structured `ask` citations include `title` when the title
 is available as the embedding worker loads the task. Raw text ingestion
-saves a detected title before publishing the first chunk. Untitled
-documents omit the field. Use `rel_path` and `span` to open the source,
-since several documents can share a title.
+saves a detected title before publishing the first chunk. If an edit
+removes the heading and there is no other title, the new chunks omit
+the field. Use `rel_path` and `span` to open the source, since several
+documents can share a title.
 
 ### Inline citation tags in an answer
 

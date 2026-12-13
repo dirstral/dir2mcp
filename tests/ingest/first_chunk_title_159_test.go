@@ -64,3 +64,42 @@ func TestRawTextTitleAtFirstChunkCommit(t *testing.T) {
 		})
 	}
 }
+
+// Empty metadata updates retain a title, but a newly scanned document
+// that no longer has a heading must not inherit the previous revision's.
+func TestRawTextTitleFollowsEdits(t *testing.T) {
+	cfg := config.Default()
+	cfg.RootDir, cfg.StateDir = t.TempDir(), t.TempDir()
+	st := store.NewSQLiteStore(filepath.Join(cfg.StateDir, "meta.sqlite"))
+	if err := st.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	svc, err := ingest.NewService(cfg, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "minutes.md"
+	for _, tc := range []struct{ body, title string }{
+		{"# Field notes\n\nObservation one.\n", "Field notes"},
+		{"# Field notes\n\nObservation one.\n", "Field notes"},
+		{"observation two without a heading.\n", ""},
+		{"# New heading\n\nObservation three.\n", "New heading"},
+	} {
+		writeFile(t, filepath.Join(cfg.RootDir, name), tc.body)
+		if err := svc.Run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		doc, err := st.GetDocumentByPath(t.Context(), name)
+		if err != nil || doc.Title != tc.title {
+			t.Errorf("stored title = %q, want %q (err %v)", doc.Title, tc.title, err)
+		}
+		tasks, err := st.NextPending(t.Context(), 2, "text")
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("got %d pending tasks, want 1 (err %v)", len(tasks), err)
+		}
+		if title := tasks[0].Metadata.Title; title != tc.title {
+			t.Errorf("pending task title = %q, want %q", title, tc.title)
+		}
+	}
+}

@@ -2808,10 +2808,14 @@ func (s *Service) resolveNeedsProcessing(ctx context.Context, existingDoc, doc m
 // classification first retires what the old type indexed (SPEC §7.6). The
 // retirement runs before the upsert, so a refused retirement leaves the stored
 // doc_type as it was and the next scan tries again.
-func (s *Service) upsertScannedDocument(ctx context.Context, existingDoc, doc model.Document) error {
+func (s *Service) upsertScannedDocument(ctx context.Context, existingDoc, doc model.Document, willGenerateReps bool) error {
 	if err := s.retireOldTypeRepresentations(ctx, existingDoc, doc); err != nil {
 		return err
 	}
+	// Raw text gets its title from this revision's heading. Drop the
+	// previous one before publishing new chunks, even if the new scan
+	// finds no title. A cache hit must retain the existing title.
+	doc.ReplaceTitle = willGenerateReps && existingDoc.Title != "" && ShouldGenerateRawText(doc.DocType)
 	if err := s.store.UpsertDocument(ctx, doc); err != nil {
 		return fmt.Errorf("upsert document: %w", err)
 	}
@@ -2969,7 +2973,7 @@ func (s *Service) processDocument(ctx context.Context, f DiscoveredFile, secretP
 	// finalize (withholdContentHash captured it before this blank).
 	withholdArchiveContentHash(&doc, needsProcessing)
 
-	if err := s.upsertScannedDocument(ctx, existingDoc, doc); err != nil {
+	if err := s.upsertScannedDocument(ctx, existingDoc, doc, willGenerateReps); err != nil {
 		return err
 	}
 	s.observeDocumentTransition(existingDoc, doc)
@@ -3966,7 +3970,7 @@ func (s *Service) processDocumentFromContent(ctx context.Context, relPath string
 	// chunks that is never reprocessed (#402; see withholdContentHash).
 	finalContentHash, willGenerateReps := withholdContentHash(&doc, needsProcessing)
 
-	if err := s.upsertScannedDocument(ctx, existingDoc, doc); err != nil {
+	if err := s.upsertScannedDocument(ctx, existingDoc, doc, willGenerateReps); err != nil {
 		return err
 	}
 	s.observeDocumentTransition(existingDoc, doc)
