@@ -149,11 +149,14 @@ quote or as an editor annotation.
 ### Document titles in hits and citations
 
 Search hits and structured `ask` citations include `title` when the title
-is available as the embedding worker loads the task. Raw text ingestion
-saves a detected title before publishing the first chunk. If an edit
-removes the heading and there is no other title, the new chunks omit
-the field. Use `rel_path` and `span` to open the source, since several
-documents can share a title.
+is available when the embedding worker loads the task. For raw text,
+ingestion attempts to save the detected title with the document before
+publishing chunks. HTML routed through a structured extractor does this
+after choosing the structured result or raw fallback. If that write fails,
+the scan leaves the previous title intact and does not publish new chunks
+for the file. An edit that removes the last title clears the field on the
+next successful scan. Use `rel_path` and `span` to open the source, since
+several documents can share a title.
 
 ### Inline citation tags in an answer
 

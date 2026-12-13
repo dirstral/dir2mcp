@@ -2,12 +2,14 @@ package tests
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/dirstral/dir2mcp/internal/config"
 	"github.com/dirstral/dir2mcp/internal/ingest"
+	"github.com/dirstral/dir2mcp/internal/ingest/docling"
 	"github.com/dirstral/dir2mcp/internal/model"
 	"github.com/dirstral/dir2mcp/internal/store"
 )
@@ -101,5 +103,84 @@ func TestRawTextTitleFollowsEdits(t *testing.T) {
 		if title := tasks[0].Metadata.Title; title != tc.title {
 			t.Errorf("pending task title = %q, want %q", title, tc.title)
 		}
+	}
+}
+
+// Fail just the write carrying the extracted title, leaving other document
+// and chunk writes available so an accidental successful finalize is visible.
+type failTitleStore struct {
+	*store.SQLiteStore
+	failNext bool
+}
+
+func (s *failTitleStore) UpsertDocument(ctx context.Context, doc model.Document) error {
+	if s.failNext && doc.Title != "" && doc.ContentHash == "" {
+		s.failNext = false
+		return errTitleWrite
+	}
+	return s.SQLiteStore.UpsertDocument(ctx, doc)
+}
+
+var errTitleWrite = errors.New("injected title write failure")
+
+func TestRawTextTitleWriteFailure(t *testing.T) {
+	for _, name := range []string{"notes.md", "fallback.html", "structured.html"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.RootDir, cfg.StateDir = t.TempDir(), t.TempDir()
+			st := &failTitleStore{SQLiteStore: newRealStore(t)}
+			svc := mustNewIngestService(t, cfg, st)
+			extractor := &fakeStructuredExtractor{}
+			svc.SetDocumentExtractor(extractor)
+			path := filepath.Join(cfg.RootDir, name)
+			process := func(title string, force bool) error {
+				body := "# " + title + "\n\nObservation.\n"
+				if name == "structured.html" {
+					extractor.res = ingest.StructuredExtraction{
+						Title: title, Markdown: "# Other heading\n\nObservation.",
+						Blocks: []docling.Block{{Label: "paragraph", Text: "Observation."}},
+					}
+					body = "<p>" + title + "</p>"
+				}
+				writeFile(t, path, body)
+				f := ingest.DiscoveredFile{AbsPath: path, RelPath: name, SizeBytes: int64(len(body))}
+				return svc.ProcessDocument(t.Context(), f, nil, force)
+			}
+			if err := process("Original", false); err != nil {
+				t.Fatal(err)
+			}
+			original := documentByPath(t, st.SQLiteStore, name)
+			for _, title := range []string{"Original", "Revised"} {
+				st.failNext = true
+				err := process(title, true)
+				if !errors.Is(err, errTitleWrite) {
+					t.Errorf("force reindex returned %v, want the title write failure", err)
+				}
+				doc := documentByPath(t, st.SQLiteStore, name)
+				if doc.Title != "Original" || (doc.ContentHash != "" && doc.ContentHash != original.ContentHash) {
+					t.Errorf("failed write lost the old title or completed the edit: title=%q hash=%q", doc.Title, doc.ContentHash)
+				}
+				if err := process(title, false); err != nil {
+					t.Fatal(err)
+				}
+				doc = documentByPath(t, st.SQLiteStore, name)
+				if doc.Title != title || doc.ContentHash == "" || doc.Status != "ok" {
+					t.Errorf("after ordinary scan got title %q, status %q, hash %q", doc.Title, doc.Status, doc.ContentHash)
+				}
+				if title == "Revised" && doc.ContentHash == original.ContentHash {
+					t.Error("ordinary scan left the old content hash on the edited document")
+				}
+			}
+		})
+	}
+}
+
+func TestRawTextTitleInArchive(t *testing.T) {
+	st := runArchiveIngest(t, "notes.zip", buildZip(t, map[string]string{
+		"entry.md": "# Archive title\n\nBody text.",
+	}))
+	doc := documentByPath(t, st, "notes.zip/entry.md")
+	if doc.Title != "Archive title" || doc.ContentHash == "" {
+		t.Errorf("archive member title = %q, hash = %q", doc.Title, doc.ContentHash)
 	}
 }
