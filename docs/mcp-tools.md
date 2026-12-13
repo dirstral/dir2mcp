@@ -22,6 +22,8 @@
 content. Check again later. A text chunk available to keyword search is
 enough for `ok`, even if embedding or a second media track is still pending.
 The indexed file count in `dir2mcp_stats` follows the same rule.
+During a secret-policy recheck, the listing omits the document title until
+the file passes. A file excluded by that policy also has no public title.
 
 ### `dir2mcp_open_file` on media with no text
 

@@ -2686,7 +2686,7 @@ func (s *SQLiteStore) GetDocumentByPath(ctx context.Context, relPath string) (mo
 // ListFiles returns the stored status for ingestion and reconciliation.
 // ListVisibleFiles projects readiness for MCP even when hidden paths are included.
 func (s *SQLiteStore) ListFiles(ctx context.Context, prefix, glob string, limit, offset int) ([]model.Document, int64, error) {
-	return s.listFiles(ctx, prefix, glob, limit, offset, true, "status")
+	return s.listFiles(ctx, prefix, glob, limit, offset, true, "status", "title")
 }
 
 // publishedDocumentStatus projects unfinished writes for list_files and
@@ -2705,6 +2705,13 @@ const publishedDocumentStatus = `CASE
           AND (c.embedding_status = 'ok' OR (c.embedding_status = 'pending' AND c.text != ''))
     ) THEN 'ok'
     ELSE 'pending' END`
+
+// A document title is derived from content. An upsert with an empty title
+// preserves the previous one, even when a new policy withholds the file.
+// Apply the same gate to that copy in the very snapshot we list (§7.2).
+const publishedDocumentTitle = `CASE
+    WHEN secret_reeval_pending = 1 OR status = 'secret_excluded' THEN ''
+    ELSE title END`
 
 // ListVisibleFiles applies the list_files status projection (#1152) and
 // hidden-path policy (#694) in SQL.
@@ -2727,10 +2734,10 @@ const publishedDocumentStatus = `CASE
 // filter would let a hidden-excluding call serve its total to a
 // hidden-including one (and vice versa) for as long as no commit landed.
 func (s *SQLiteStore) ListVisibleFiles(ctx context.Context, prefix, glob string, limit, offset int, includeHidden bool) ([]model.Document, int64, error) {
-	return s.listFiles(ctx, prefix, glob, limit, offset, includeHidden, publishedDocumentStatus)
+	return s.listFiles(ctx, prefix, glob, limit, offset, includeHidden, publishedDocumentStatus, publishedDocumentTitle)
 }
 
-func (s *SQLiteStore) listFiles(ctx context.Context, prefix, glob string, limit, offset int, includeHidden bool, statusExpr string) ([]model.Document, int64, error) {
+func (s *SQLiteStore) listFiles(ctx context.Context, prefix, glob string, limit, offset int, includeHidden bool, statusExpr, titleExpr string) ([]model.Document, int64, error) {
 	// Read pool (#429 F11): SELECT-only, and the glob branch scans every matching
 	// row per page, so this is exactly the shape that should not block on ingest.
 	db, err := s.ensureReadDB(ctx)
@@ -2749,7 +2756,7 @@ func (s *SQLiteStore) listFiles(ctx context.Context, prefix, glob string, limit,
 	normalizedPrefix := model.NormalizePathPrefix(prefix)
 	trimmedGlob := strings.TrimSpace(glob)
 
-	selectCols := `SELECT doc_id, rel_path, doc_type, source_type, size_bytes, mtime_unix, content_hash, etag, sidecar_fingerprint, ` + statusExpr + `, deleted, title, error_message, skip_reason FROM documents`
+	selectCols := `SELECT doc_id, rel_path, doc_type, source_type, size_bytes, mtime_unix, content_hash, etag, sidecar_fingerprint, ` + statusExpr + `, deleted, ` + titleExpr + `, error_message, skip_reason FROM documents`
 	where := []string{"deleted = 0"}
 	prefixArgs := make([]any, 0, 1)
 	if normalizedPrefix != "" {
