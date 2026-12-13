@@ -355,6 +355,10 @@ type corpusSnapshot struct {
 	TotalDocs    int64            `json:"total_docs"`
 	CodeRatio    float64          `json:"code_ratio"`
 	CacheableFor string           `json:"cacheable_for,omitempty"`
+	// aggregateTook is how long the store aggregate behind this snapshot took
+	// (collectCorpusStats). It is not part of corpus.json; the writer loop
+	// uses it to space its refreshes on a large store (#1181).
+	aggregateTook time.Duration
 }
 
 // corpusIndexing holds indexing progress counters. Representations,
@@ -2197,13 +2201,51 @@ func runCorpusWriter(ctx context.Context, stateDir string, st model.Store, index
 	runCorpusWriterWithInterval(ctx, stateDir, st, indexingState, stderr, emitter, 5*time.Second)
 }
 
+// defaultCorpusInterval, snapshotDutyFactor and maxSnapshotInterval bound what
+// the periodic corpus snapshot costs on a large store (#1181). Each snapshot
+// aggregates whole tables (CorpusStats with the skip summary); on a 12 GB
+// store with 444,000 documents that took about 11% of a core at the 5 s
+// interval during a scan. When the aggregate takes longer than
+// defaultCorpusInterval/snapshotDutyFactor (250 ms), the wait after it is
+// snapshotDutyFactor times the aggregate, which keeps the snapshot near 5% of
+// one core. A quicker aggregate already stays under that share at the default
+// interval, so the configured interval stands. maxSnapshotInterval caps the
+// stretch: corpus.json and the progress events are never more than two
+// minutes old while work is in flight.
+const (
+	defaultCorpusInterval = 5 * time.Second
+	snapshotDutyFactor    = 20
+	maxSnapshotInterval   = 2 * time.Minute
+)
+
+// nextSnapshotDelay is the wait before the next corpus snapshot, given the
+// configured interval and how long the last store aggregate took: the interval,
+// or snapshotDutyFactor times the aggregate when that exceeds the default
+// interval, capped at maxSnapshotInterval (an interval above the cap is kept).
+func nextSnapshotDelay(base, took time.Duration) time.Duration {
+	switch {
+	case base >= maxSnapshotInterval || took <= 0:
+		return base
+	case took >= maxSnapshotInterval/snapshotDutyFactor:
+		// Checked before the multiplication, which then cannot overflow.
+		return maxSnapshotInterval
+	case took*snapshotDutyFactor <= defaultCorpusInterval:
+		return base
+	case took*snapshotDutyFactor > base:
+		return took * snapshotDutyFactor
+	default:
+		return base
+	}
+}
+
 // runCorpusWriterWithInterval emits an initial corpus snapshot, then
-// refreshes it every interval while indexing is running or the corpus.json on
-// disk shows embeddings pending, returning when ctx is cancelled. A
-// non-positive interval defaults to 5s.
+// refreshes it while indexing is running or the corpus.json on disk shows
+// embeddings pending, returning when ctx is cancelled. The wait between
+// refreshes is the interval, stretched when the store aggregate is slow
+// (nextSnapshotDelay, #1181). A non-positive interval defaults to 5s.
 func runCorpusWriterWithInterval(ctx context.Context, stateDir string, st model.Store, indexingState *appstate.IndexingState, stderr io.Writer, emitter *ndjsonEmitter, interval time.Duration) {
 	if interval <= 0 {
-		interval = 5 * time.Second
+		interval = defaultCorpusInterval
 	}
 	// Emit an initial snapshot immediately, then refresh while work is in
 	// flight.
@@ -2229,26 +2271,30 @@ func runCorpusWriterWithInterval(ctx context.Context, stateDir string, st model.
 	// (#1097). corpusFileStateFor records what the last write of ANY writer
 	// put on disk, so the decision no longer depends on which writer wrote it.
 	file := corpusFileStateFor(filepath.Join(stateDir, "corpus.json"))
-	_, err := writeCorpusSnapshotPending(ctx, stateDir, st, indexingState, stderr, emitter)
+	_, took, err := writeCorpusSnapshotTimed(ctx, stateDir, st, indexingState, stderr, emitter)
 	logSnapshotErr(stderr, err)
 	// A failed write teaches nothing about the queue, so assume work remains
 	// and try again. Reporting a stale file as settled is the worse error.
 	retry := err != nil
 
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(nextSnapshotDelay(interval, took))
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			running := indexingState == nil || indexingState.Snapshot().Running
 			if !running && !retry && !file.queued.Load() {
+				// Nothing was built, so the check itself costs nothing: look
+				// again after the base interval.
+				timer.Reset(interval)
 				continue
 			}
-			_, err := writeCorpusSnapshotPending(ctx, stateDir, st, indexingState, stderr, emitter)
+			_, took, err := writeCorpusSnapshotTimed(ctx, stateDir, st, indexingState, stderr, emitter)
 			logSnapshotErr(stderr, err)
 			retry = err != nil
+			timer.Reset(nextSnapshotDelay(interval, took))
 		}
 	}
 }
@@ -2309,6 +2355,16 @@ func writeCorpusSnapshot(ctx context.Context, stateDir string, st model.Store, i
 // event loop at the end of the initial ingest) keeps the loop on until a file
 // with nothing pending lands (#1097).
 func writeCorpusSnapshotPending(ctx context.Context, stateDir string, st model.Store, indexingState *appstate.IndexingState, stderr io.Writer, emitter *ndjsonEmitter) (int64, error) {
+	pending, _, err := writeCorpusSnapshotTimed(ctx, stateDir, st, indexingState, stderr, emitter)
+	return pending, err
+}
+
+// writeCorpusSnapshotTimed is writeCorpusSnapshotPending that also reports how
+// long the store aggregate took, for the writer loop's spacing (#1181). The
+// duration is reported on an error too: a failed write or a failed aggregate
+// still paid for the aggregate, and repeated failures must not undo the
+// spacing.
+func writeCorpusSnapshotTimed(ctx context.Context, stateDir string, st model.Store, indexingState *appstate.IndexingState, stderr io.Writer, emitter *ndjsonEmitter) (int64, time.Duration, error) {
 	path := filepath.Join(stateDir, "corpus.json")
 	file := corpusFileStateFor(path)
 	file.mu.Lock()
@@ -2316,13 +2372,13 @@ func writeCorpusSnapshotPending(ctx context.Context, stateDir string, st model.S
 
 	snapshot, err := buildCorpusSnapshot(ctx, st, indexingState, stderr, emitter)
 	if err != nil {
-		return 0, err
+		return 0, snapshot.aggregateTook, err
 	}
 	emitProgressEvents(emitter, runProgressCounters(indexingState, snapshot.Indexing))
 
 	raw, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
-		return 0, fmt.Errorf("marshal corpus snapshot: %w", err)
+		return 0, snapshot.aggregateTook, fmt.Errorf("marshal corpus snapshot: %w", err)
 	}
 
 	// Owner-only: this lives under the state directory and carries the corpus
@@ -2330,10 +2386,10 @@ func writeCorpusSnapshotPending(ctx context.Context, stateDir string, st model.S
 	// shape rather than a public artifact (#726). atomicWriteFile chmods the
 	// temp file before the rename, so the mode is never briefly wider.
 	if err := atomicWriteFile(path, raw, statefs.FileMode); err != nil {
-		return 0, fmt.Errorf("write corpus snapshot: %w", err)
+		return 0, snapshot.aggregateTook, fmt.Errorf("write corpus snapshot: %w", err)
 	}
 	file.queued.Store(snapshot.Indexing.EmbeddedPending > 0)
-	return snapshot.Indexing.EmbeddedPending, nil
+	return snapshot.Indexing.EmbeddedPending, snapshot.aggregateTook, nil
 }
 
 // runProgressCounters returns the block the scan_progress/embed_progress events
@@ -2409,9 +2465,13 @@ func watchOverflowsField(idx appstate.IndexingSnapshot) *int64 {
 // also calls, so corpus.json and the MCP surface cannot report different
 // numbers for the same state dir (#1005).
 func buildCorpusSnapshot(ctx context.Context, st model.Store, indexingState *appstate.IndexingState, stderr io.Writer, emitter *ndjsonEmitter) (corpusSnapshot, error) {
+	aggregateStart := time.Now()
 	corpusStats, aggregateRan, err := collectCorpusStats(ctx, st, stderr, emitter)
+	aggregateTook := time.Since(aggregateStart)
 	if err != nil {
-		return corpusSnapshot{}, err
+		// The cost was paid even though the aggregate failed: keep it, so a
+		// store that fails slowly is still spaced (#1181).
+		return corpusSnapshot{aggregateTook: aggregateTook}, err
 	}
 
 	docCounts := corpusStats.DocCounts
@@ -2475,9 +2535,10 @@ func buildCorpusSnapshot(ctx context.Context, st model.Store, indexingState *app
 			// WatchActive is false, so it stays omitted.
 			WatchOverflows: watchOverflowsField(idx),
 		},
-		DocCounts: docCounts,
-		TotalDocs: totalDocs,
-		CodeRatio: codeRatio,
+		DocCounts:     docCounts,
+		TotalDocs:     totalDocs,
+		CodeRatio:     codeRatio,
+		aggregateTook: aggregateTook,
 	}, nil
 }
 

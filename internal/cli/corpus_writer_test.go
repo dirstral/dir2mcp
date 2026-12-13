@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -829,5 +830,133 @@ func TestLockAtomicWritePath_SerializesOnePath(t *testing.T) {
 	case <-same:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the second lock on the same path did not get the lock after unlock")
+	}
+}
+
+// TestNextSnapshotDelay_1181 pins the stretch rule: the configured interval
+// while the aggregate stays under 5% of the default interval (250 ms),
+// snapshotDutyFactor times the aggregate above that, and never more than
+// maxSnapshotInterval unless the interval itself is longer.
+func TestNextSnapshotDelay_1181(t *testing.T) {
+	cases := []struct {
+		name       string
+		base, took time.Duration
+		want       time.Duration
+	}{
+		{"fast aggregate keeps the base", 5 * time.Second, 10 * time.Millisecond, 5 * time.Second},
+		{"no measurement keeps the base", 5 * time.Second, 0, 5 * time.Second},
+		{"250 ms is still within the share", 5 * time.Second, 250 * time.Millisecond, 5 * time.Second},
+		{"slow aggregate stretches", 5 * time.Second, 500 * time.Millisecond, 10 * time.Second},
+		{"a short interval is not stretched by jitter", 10 * time.Millisecond, 100 * time.Millisecond, 10 * time.Millisecond},
+		{"a short interval stretches for a slow aggregate", 10 * time.Millisecond, 300 * time.Millisecond, 6 * time.Second},
+		{"very slow build hits the cap", 5 * time.Second, 30 * time.Second, maxSnapshotInterval},
+		{"huge build does not overflow", 5 * time.Second, time.Duration(math.MaxInt64 / 2), maxSnapshotInterval},
+		{"a base above the cap is kept", 5 * time.Minute, 30 * time.Second, 5 * time.Minute},
+	}
+	for _, c := range cases {
+		if got := nextSnapshotDelay(c.base, c.took); got != c.want {
+			t.Errorf("%s: nextSnapshotDelay(%v, %v) = %v, want %v", c.name, c.base, c.took, got, c.want)
+		}
+	}
+}
+
+// slowStatsStore is a drainingCorpusStore whose CorpusStats takes a while, as
+// it does on a large SQLite store, and counts its calls.
+type slowStatsStore struct {
+	drainingCorpusStore
+	delay time.Duration
+	fail  bool
+	calls atomic.Int64
+}
+
+func (s *slowStatsStore) CorpusStats(ctx context.Context) (model.CorpusStats, error) {
+	s.calls.Add(1)
+	time.Sleep(s.delay)
+	if s.fail {
+		return model.CorpusStats{}, errors.New("aggregate failed")
+	}
+	return s.drainingCorpusStore.CorpusStats(ctx)
+}
+
+// countStatsCalls runs the writer loop on store with a 1 ms interval for about
+// 1.2 s and returns how many times it ran the aggregate.
+func countStatsCalls(t *testing.T, stateDir string, store *slowStatsStore) int64 {
+	t.Helper()
+	idxState := appstate.NewIndexingState(appstate.ModeIncremental)
+	idxState.SetRunning(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runCorpusWriterWithInterval(ctx, stateDir, store, idxState, io.Discard, nil, time.Millisecond)
+	}()
+	waitForCondition(t, 2*time.Second, func() bool { return store.calls.Load() >= 1 })
+	time.Sleep(1200 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("corpus writer goroutine did not exit after cancel")
+	}
+	return store.calls.Load()
+}
+
+// TestRunCorpusWriterWithInterval_FailedSnapshotsStaySpaced_1181 pins that a
+// failure does not undo the spacing. The aggregate was paid for whether the
+// write after it failed or the aggregate itself failed, and the writer
+// retries a failed write on every tick, so a zero duration there would run
+// the expensive aggregate back to back for as long as the failure lasts.
+func TestRunCorpusWriterWithInterval_FailedSnapshotsStaySpaced_1181(t *testing.T) {
+	t.Run("the write fails", func(t *testing.T) {
+		// A regular file where the state directory should be: every write fails.
+		stateDir := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(stateDir, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store := &slowStatsStore{delay: 300 * time.Millisecond}
+		store.setStats(model.CorpusStats{DocCounts: map[string]int64{"md": 1}, TotalDocs: 1})
+		if got := countStatsCalls(t, stateDir, store); got > 2 {
+			t.Fatalf("CorpusStats ran %d times in about 1.2 s while every write failed; want the 6 s spacing kept", got)
+		}
+	})
+	t.Run("the aggregate fails", func(t *testing.T) {
+		store := &slowStatsStore{delay: 300 * time.Millisecond, fail: true}
+		if got := countStatsCalls(t, t.TempDir(), store); got > 2 {
+			t.Fatalf("CorpusStats ran %d times in about 1.2 s while it kept failing; want the 6 s spacing kept", got)
+		}
+	})
+}
+
+// TestRunCorpusWriterWithInterval_SlowSnapshotStretchesTheWait_1181 pins that a
+// slow aggregate is not run again every interval while a scan runs. On the
+// archive store the aggregate took long enough that a 5 s interval spent about
+// 11% of a core on it (#1181). Here the aggregate takes 300 ms and the interval
+// is 1 ms: without the stretch the writer runs it back to back, with it the
+// next run waits 6 s.
+func TestRunCorpusWriterWithInterval_SlowSnapshotStretchesTheWait_1181(t *testing.T) {
+	stateDir := t.TempDir()
+	store := &slowStatsStore{delay: 300 * time.Millisecond}
+	store.setDocs([]model.Document{{RelPath: "a.md", DocType: "md"}})
+	store.setStats(model.CorpusStats{DocCounts: map[string]int64{"md": 1}, TotalDocs: 1})
+	idxState := appstate.NewIndexingState(appstate.ModeIncremental)
+	idxState.SetRunning(true)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runCorpusWriterWithInterval(ctx, stateDir, store, idxState, io.Discard, nil, time.Millisecond)
+	}()
+	waitForCondition(t, 2*time.Second, func() bool { return store.calls.Load() >= 1 })
+	time.Sleep(1200 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("corpus writer goroutine did not exit after cancel")
+	}
+	if got := store.calls.Load(); got > 2 {
+		t.Fatalf("CorpusStats ran %d times in about 1.2 s with a 300 ms aggregate; "+
+			"the writer did not stretch its wait after a slow aggregate", got)
 	}
 }
