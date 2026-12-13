@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 
 	"github.com/dirstral/dir2mcp/internal/config"
 )
@@ -33,9 +34,8 @@ import (
 //  4. Wait (up to daemonReadinessTimeout) for the child to write a
 //     populated connection.json — that's the canonical "server is
 //     bound and accepting" signal.
-//  5. Atomically write the pid file, print a short ready summary to
-//     the user's terminal, and return exitSuccess. The child keeps
-//     running.
+//  5. Read the PID file claimed by the child, print a short summary,
+//     and return exitSuccess. The child keeps running.
 func (a *App) runUpAsDaemonParent(ctx context.Context, opts upOptions) int {
 	cfg, err := loadConfigForDaemonParent(opts.globalOptions)
 	if err != nil {
@@ -106,19 +106,17 @@ func (a *App) runUpAsDaemonParent(ctx context.Context, opts upOptions) int {
 	}
 	childPid := cmd.Process.Pid
 
-	// Release the child's process handle so the parent doesn't keep a
-	// pointer to a process it'll never wait on. Note: it's the Setsid
-	// in detachFromTerminal (above) that actually allows the child to
-	// outlive the parent — Setsid puts the child in a new session so
-	// the parent's exit doesn't deliver SIGHUP. Process.Release just
-	// cleans up the Go-side handle so we don't carry around a wait()
-	// debt for a process we don't manage. The OS reparents the child
-	// to init/launchd as a normal consequence of the parent exiting.
-	if err := cmd.Process.Release(); err != nil {
-		writef(a.stderr, "warning: release child process: %v\n", err)
-	}
+	// Reap an early exit. On Unix a child that has exited but has not been
+	// waited on still has a visible PID, so a signal-zero probe can mistake
+	// a failed bind for a slow startup. Waiting in a goroutine lets the
+	// parent return as soon as the detached daemon is ready.
+	var exited atomic.Bool
+	go func() {
+		_ = cmd.Wait()
+		exited.Store(true)
+	}()
 
-	connection, err := waitForConnectionFile(connectionFilePath(stateDir), childPid, daemonReadinessTimeout)
+	connection, err := waitForConnectionFile(connectionFilePath(stateDir), childPid, daemonReadinessTimeout, exited.Load)
 	if err != nil {
 		// Distinguish "still starting" (child alive, just slow — e.g. a cold
 		// dir2mcp-full first run warming up the docling/torch probe) from a

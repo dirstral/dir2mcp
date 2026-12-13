@@ -421,10 +421,9 @@ func WritePIDRecordForTest(path string, pid int, startToken string) error {
 // child process is observed to have exited (pid no longer alive). Returns
 // the parsed payload.
 //
-// The childPid argument lets us surface a precise "the daemon exited
-// before becoming ready" error instead of a generic timeout when the
-// child died during startup — much more actionable for the user.
-func waitForConnectionFile(path string, childPid int, timeout time.Duration) (connectionPayload, error) {
+// The launching parent observes its own child through Cmd.Wait. A caller
+// that only knows the PID can use a liveness probe instead.
+func waitForConnectionFile(path string, childPid int, timeout time.Duration, hasExited func() bool) (connectionPayload, error) {
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for {
@@ -442,7 +441,7 @@ func waitForConnectionFile(path string, childPid int, timeout time.Duration) (co
 		default:
 			lastErr = fmt.Errorf("connection file %s not yet present", path)
 		}
-		if !processIsAlive(childPid) {
+		if hasExited() {
 			return connectionPayload{}, fmt.Errorf("daemon (pid %d) exited before becoming ready", childPid)
 		}
 		if time.Now().After(deadline) {
@@ -467,7 +466,8 @@ func waitForConnectionFile(path string, childPid int, timeout time.Duration) (co
 // classifying error; pair it with IsDaemonStillStarting to distinguish the
 // healthy-but-slow case from a child that exited before binding.
 func WaitForConnectionReady(path string, childPid int, timeout time.Duration) (bool, error) {
-	if _, err := waitForConnectionFile(path, childPid, timeout); err != nil {
+	hasExited := func() bool { return !processIsAlive(childPid) }
+	if _, err := waitForConnectionFile(path, childPid, timeout, hasExited); err != nil {
 		return false, err
 	}
 	return true, nil
