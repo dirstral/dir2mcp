@@ -4962,20 +4962,7 @@ func (s *Service) generateRepresentations(ctx context.Context, doc model.Documen
 			s.persistNonFatalDocError(ctx, doc, errBinaryOnRawTextPath, secretPatterns)
 			return true, nil
 		}
-		// we already loaded the file contents earlier in processDocument,
-		// avoid re-reading it by using the new helper method.
-		if err := s.repGen.GenerateRawTextFromContent(ctx, doc, content); err != nil {
-			return false, err
-		}
-		s.addRepresentations(1)
-
-		const titleScanLimit = 4096
-		titleContent := content
-		if len(titleContent) > titleScanLimit {
-			titleContent = titleContent[:titleScanLimit]
-		}
-		s.persistTitleIfFound(ctx, doc, string(titleContent))
-		return false, nil
+		return s.generateRawText(ctx, doc, content)
 	}
 
 	mediaProduced, nonFatalErrored, err := s.generateExtractedAndMediaRepresentations(ctx, doc, content, secretPatterns)
@@ -5271,16 +5258,19 @@ func (s *Service) generateHTMLStructured(ctx context.Context, doc model.Document
 		}
 	}
 	// Baseline (§7.4.A): flat raw_text so html is never dropped.
+	return s.generateRawText(ctx, doc, content)
+}
+
+// Both the raw-text path and the HTML fallback already have screened bytes.
+// Persist the title before committing chunks: an embedding worker can take
+// the first task as soon as the representation transaction commits (#159).
+func (s *Service) generateRawText(ctx context.Context, doc model.Document, content []byte) (bool, error) {
+	const titlePrefixBytes = 4096
+	s.persistTitleIfFound(ctx, doc, string(content[:min(len(content), titlePrefixBytes)]))
 	if err := s.repGen.GenerateRawTextFromContent(ctx, doc, content); err != nil {
 		return false, err
 	}
 	s.addRepresentations(1)
-	const titleScanLimit = 4096
-	titleContent := content
-	if len(titleContent) > titleScanLimit {
-		titleContent = titleContent[:titleScanLimit]
-	}
-	s.persistTitleIfFound(ctx, doc, string(titleContent))
 	return false, nil
 }
 

@@ -148,10 +148,11 @@ quote or as an editor annotation.
 
 ### Document titles in hits and citations
 
-When a document has a title, search hits and the structured citations in
-`ask` carry it in `title` as soon as the embedding worker indexes the chunk.
-The field is omitted for untitled documents. Use `rel_path` and `span` to
-open the source, since several documents can share a title.
+Search hits and structured `ask` citations include `title` when the title
+is available as the embedding worker loads the task. Raw text ingestion
+saves a detected title before publishing the first chunk. Untitled
+documents omit the field. Use `rel_path` and `span` to open the source,
+since several documents can share a title.
 
 ### Inline citation tags in an answer
 
