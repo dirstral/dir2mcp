@@ -51,6 +51,18 @@ func TestDaemonLifecycle_UpForksThenDownStops(t *testing.T) {
 
 func runDaemonUp(t *testing.T, bin, root string, env []string, pidPath string) int {
 	t.Helper()
+	// A fatal assertion before the explicit down must not leave the child
+	// running after the test removes its state directory.
+	t.Cleanup(func() {
+		if _, err := os.Stat(pidPath); os.IsNotExist(err) {
+			return
+		}
+		down := exec.Command(bin, "down")
+		down.Dir, down.Env = root, env
+		if out, err := runWithDeadline(down, 15*time.Second); err != nil {
+			t.Errorf("clean up test daemon: %v\n%s", err, out)
+		}
+	})
 	upCmd := exec.Command(bin, "up", "--daemon", "--listen", "127.0.0.1:0")
 	upCmd.Dir = root
 	upCmd.Env = env
@@ -65,9 +77,14 @@ func runDaemonUp(t *testing.T, bin, root string, env []string, pidPath string) i
 	if err != nil {
 		t.Fatalf("read pid file: %v", err)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(pidRaw)))
+	// A second line may carry a start token for PID reuse detection (#665).
+	first, _, _ := strings.Cut(string(pidRaw), "\n")
+	pid, err := strconv.Atoi(strings.TrimSpace(first))
 	if err != nil {
 		t.Fatalf("parse pid file %q: %v", string(pidRaw), err)
+	}
+	if pid <= 0 {
+		t.Fatalf("non-positive daemon pid %d", pid)
 	}
 	return pid
 }
@@ -209,8 +226,12 @@ func TestDaemonLifecycle_BindBusyReportsClearError(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected non-zero exit when port is busy; output=%s", out)
 	}
-	if !strings.Contains(out, "did not become ready") && !strings.Contains(out, "bind") {
-		t.Errorf("expected bind/readiness failure in output, got: %s", out)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 4 {
+		t.Fatalf("want bind failure (exit 4), got %v, output=%s", err, out)
+	}
+	if !strings.Contains(out, "exited before becoming ready") || !strings.Contains(out, "server.log") {
+		t.Errorf("expected an early exit and the log path, got: %s", out)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".dir2mcp", "server.pid")); !os.IsNotExist(err) {
 		t.Errorf("pid file should not exist after failed bind; stat err=%v", err)

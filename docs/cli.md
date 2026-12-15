@@ -149,6 +149,15 @@ This re-runs only the embed step: extraction (OCR, transcription, media analysis
 
 By default it retries the categories a provider fix can plausibly clear: `auth`, `rate_limit`, `transient_net`, and `unknown` (the catch-all for failures the classifier could not label). Failures that are a property of the stored input — `payload_too_large`, `parse_error`, `embedding_failure`, `quality_gate` — are left alone, because re-sending identical bytes to the same provider just fails again; those need a real re-ingest (`dir2mcp reindex`) after changing the input or the configuration. `dir2mcp doctor` names the retryable count when there is one.
 
+### Daemon startup
+
+When `dir2mcp up --daemon` starts a child, it waits for the connection URL.
+If the child exits before publishing it, for example because the listen port
+is busy, the command returns exit code 4 and points to `server.log` in the
+state directory. Check that log for the startup error. A live child that
+needs longer to load the index or start the extractor can still report
+`still starting` and continue in the background.
+
 ### Auto-start at login (macOS)
 
 `dir2mcp up` runs a background daemon, but it does not come back on its own after a reboot. `dir2mcp service install` registers a per-corpus launchd agent that restarts `dir2mcp up --foreground` at every login (and on crash), so the MCP server stays connected across reboots. Use `service status` to inspect it and `service uninstall` to remove it.
