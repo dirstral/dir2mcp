@@ -61,9 +61,13 @@ No code path writes `pending` today; the store keeps it when written.
 | `pending` | `pending` |
 | any other value | `ok` |
 
+A stored `ok` row projects to `pending` until a live
+chunk is searchable. A text chunk can be found by BM25 before embedding.
+Documents awaiting secret policy re-evaluation remain `pending`.
+
 - Persisted corpus stats (`CorpusStats`, read by the `stats` tool and
   `dir2mcp status`), live documents only:
-  `indexed` counts `ok`; `skipped` counts `skipped` and `secret_excluded`;
+  `indexed` counts published `ok` rows, `skipped` counts `skipped` and `secret_excluded`,
   `errors` counts `error`; `deleted` counts tombstoned rows of any status.
 - `skip_summary` groups `skipped` and `secret_excluded` rows by `skip_reason`.
 

@@ -47,19 +47,20 @@ type listFilesCache struct {
 	entries map[string]listFilesCacheEntry
 }
 
-// listFilesCacheEntry is one memoized listing: the exact number of matching
-// documents plus, for the glob path, a sparse index of where each block of
-// stride matches starts, so a later page can resume mid-corpus instead of
-// re-globbing from the first row.
+// listFilesCacheEntry holds either the document lifecycle totals for CorpusStats
+// or a memoized listing. Each listing stores the exact document count and,
+// for globs, the starting path of each block of stride matches. Later pages
+// can resume mid-corpus without matching every path from the start.
 type listFilesCacheEntry struct {
-	total  int64
-	stride int
-	bounds []string
+	lifecycle *documentLifecycleCounts
+	total     int64
+	stride    int
+	bounds    []string
 }
 
 const (
-	// listFilesCacheMaxEntries bounds the number of distinct (prefix, glob)
-	// listings memoized within one data_version epoch. Overflow clears the map
+	// listFilesCacheMaxEntries bounds the combined number of listings and
+	// lifecycle entries in one data_version epoch. Overflow clears the map
 	// rather than evicting an LRU victim: entries are cheap to recompute, epochs
 	// are short-lived during ingest, and a clear cannot return a wrong total.
 	listFilesCacheMaxEntries = 32

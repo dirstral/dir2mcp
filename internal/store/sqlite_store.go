@@ -2683,16 +2683,38 @@ func (s *SQLiteStore) GetDocumentByPath(ctx context.Context, relPath string) (mo
 	return doc, nil
 }
 
-// ListFiles is the model.Store listing: every non-deleted matching document,
-// hidden dot-paths included. It is a thin delegate so the interface signature
-// (and its ~30 callers) stay unchanged; callers that need the list_files
-// visibility policy applied inside the query call ListVisibleFiles directly.
+// ListFiles returns the stored status for ingestion and reconciliation.
+// ListVisibleFiles projects readiness for MCP even when hidden paths are included.
 func (s *SQLiteStore) ListFiles(ctx context.Context, prefix, glob string, limit, offset int) ([]model.Document, int64, error) {
-	return s.ListVisibleFiles(ctx, prefix, glob, limit, offset, true)
+	return s.listFiles(ctx, prefix, glob, limit, offset, true, "status", "title")
 }
 
-// ListVisibleFiles is ListFiles with the list_files hidden-path policy pushed
-// into SQL (#694).
+// publishedDocumentStatus projects unfinished writes for list_files and
+// CorpusStats (SPEC §15.5). Ingest writes an ok row before the first chunk and
+// withholds the hash until it finishes. A later track may still need a retry
+// when another is already searchable. BM25 can serve text before embedding,
+// and a vector hit can be useful even without text. A finalized hash alone
+// cannot tell us whether a media chunk has a vector. EXISTS stops at the
+// first usable chunk via idx_chunks_rel_path_deleted.
+const publishedDocumentStatus = `CASE
+    WHEN status != 'ok' THEN status
+    WHEN secret_reeval_pending = 1 THEN 'pending'
+    WHEN EXISTS (
+        SELECT 1 FROM chunks c
+        WHERE c.rel_path = documents.rel_path AND c.deleted = 0
+          AND (c.embedding_status = 'ok' OR (c.embedding_status = 'pending' AND c.text != ''))
+    ) THEN 'ok'
+    ELSE 'pending' END`
+
+// A document title is derived from content. An upsert with an empty title
+// preserves the previous one, even when a new policy withholds the file.
+// Apply the same gate to that copy in the very snapshot we list (§7.2).
+const publishedDocumentTitle = `CASE
+    WHEN secret_reeval_pending = 1 OR status = 'secret_excluded' THEN ''
+    ELSE title END`
+
+// ListVisibleFiles applies the list_files status projection (#1152) and
+// hidden-path policy (#694) in SQL.
 //
 // The MCP handler used to apply that policy in Go, which forced it to walk the
 // whole matching corpus from offset zero on every single call just to know how
@@ -2712,6 +2734,10 @@ func (s *SQLiteStore) ListFiles(ctx context.Context, prefix, glob string, limit,
 // filter would let a hidden-excluding call serve its total to a
 // hidden-including one (and vice versa) for as long as no commit landed.
 func (s *SQLiteStore) ListVisibleFiles(ctx context.Context, prefix, glob string, limit, offset int, includeHidden bool) ([]model.Document, int64, error) {
+	return s.listFiles(ctx, prefix, glob, limit, offset, includeHidden, publishedDocumentStatus, publishedDocumentTitle)
+}
+
+func (s *SQLiteStore) listFiles(ctx context.Context, prefix, glob string, limit, offset int, includeHidden bool, statusExpr, titleExpr string) ([]model.Document, int64, error) {
 	// Read pool (#429 F11): SELECT-only, and the glob branch scans every matching
 	// row per page, so this is exactly the shape that should not block on ingest.
 	db, err := s.ensureReadDB(ctx)
@@ -2730,7 +2756,7 @@ func (s *SQLiteStore) ListVisibleFiles(ctx context.Context, prefix, glob string,
 	normalizedPrefix := model.NormalizePathPrefix(prefix)
 	trimmedGlob := strings.TrimSpace(glob)
 
-	selectCols := `SELECT doc_id, rel_path, doc_type, source_type, size_bytes, mtime_unix, content_hash, etag, sidecar_fingerprint, status, deleted, title, error_message, skip_reason FROM documents`
+	selectCols := `SELECT doc_id, rel_path, doc_type, source_type, size_bytes, mtime_unix, content_hash, etag, sidecar_fingerprint, ` + statusExpr + `, deleted, ` + titleExpr + `, error_message, skip_reason FROM documents`
 	where := []string{"deleted = 0"}
 	prefixArgs := make([]any, 0, 1)
 	if normalizedPrefix != "" {
@@ -3136,6 +3162,45 @@ func (s *SQLiteStore) ActiveDocCounts(ctx context.Context) (map[string]int64, in
 	return activeDocCountsWith(ctx, db)
 }
 
+// documentLifecycleCounts is the part of CorpusStats that tests whether
+// each live document has a searchable chunk. Keep these totals together so
+// they describe one SQL snapshot.
+type documentLifecycleCounts struct {
+	Scanned, Indexed, Skipped, Deleted, Errors int64
+}
+
+func (s *SQLiteStore) documentLifecycle(ctx context.Context, db *sql.DB) (documentLifecycleCounts, error) {
+	// Share ListFiles' commit guard. Repeated polls of an unchanged corpus
+	// need no per-document lookups. A chunk-only commit invalidates the
+	// totals just like a document change. Listing keys start with prefix or glob.
+	const key = "lifecycle"
+	probe := s.versionProbeDB()
+	epoch, cacheable := s.listCache.begin(ctx, probe)
+	if cacheable {
+		if entry, ok := s.listCache.lookup(epoch, key); ok && entry.lifecycle != nil {
+			return *entry.lifecycle, nil
+		}
+	}
+
+	var counts documentLifecycleCounts
+	err := db.QueryRowContext(ctx, `
+		SELECT
+			COUNT(*) AS scanned,
+			COALESCE(SUM(CASE WHEN deleted = 0 AND (`+publishedDocumentStatus+`) = 'ok' THEN 1 ELSE 0 END), 0) AS indexed,
+			COALESCE(SUM(CASE WHEN deleted = 0 AND status IN ('skipped', 'secret_excluded') THEN 1 ELSE 0 END), 0) AS skipped,
+			COALESCE(SUM(CASE WHEN deleted = 1 THEN 1 ELSE 0 END), 0) AS deleted,
+			COALESCE(SUM(CASE WHEN deleted = 0 AND status = 'error' THEN 1 ELSE 0 END), 0) AS errors
+		FROM documents`,
+	).Scan(&counts.Scanned, &counts.Indexed, &counts.Skipped, &counts.Deleted, &counts.Errors)
+	if err != nil {
+		return documentLifecycleCounts{}, err
+	}
+	if cacheable {
+		s.listCache.store(ctx, probe, epoch, key, listFilesCacheEntry{lifecycle: &counts})
+	}
+	return counts, nil
+}
+
 // CorpusStats returns aggregate corpus/indexing counters derived from SQLite.
 // It performs several independent SQL queries (counting documents by type,
 // scanning/indexed/skipped/etc., representations, chunks, etc.) outside of a
@@ -3146,7 +3211,9 @@ func (s *SQLiteStore) ActiveDocCounts(ctx context.Context) (map[string]int64, in
 // monitoring and CLI status fallbacks. Callers requiring strict consistency
 // would need to run the queries in one transaction or acquire a snapshot/lock.
 func (s *SQLiteStore) CorpusStats(ctx context.Context) (model.CorpusStats, error) {
-	db, err := s.ensureDB(ctx)
+	// Readiness can touch one chunk per document. Keep these SELECTs off
+	// the writer connection so observing progress cannot stall ingestion.
+	db, err := s.ensureReadDB(ctx)
 	if err != nil {
 		return model.CorpusStats{}, err
 	}
@@ -3162,18 +3229,12 @@ func (s *SQLiteStore) CorpusStats(ctx context.Context) (model.CorpusStats, error
 	stats.DocCounts = counts
 	stats.TotalDocs = total
 
-	err = db.QueryRowContext(ctx, `
-		SELECT
-			COUNT(*) AS scanned,
-			COALESCE(SUM(CASE WHEN deleted = 0 AND status = 'ok' THEN 1 ELSE 0 END), 0) AS indexed,
-			COALESCE(SUM(CASE WHEN deleted = 0 AND status IN ('skipped', 'secret_excluded') THEN 1 ELSE 0 END), 0) AS skipped,
-			COALESCE(SUM(CASE WHEN deleted = 1 THEN 1 ELSE 0 END), 0) AS deleted,
-			COALESCE(SUM(CASE WHEN deleted = 0 AND status = 'error' THEN 1 ELSE 0 END), 0) AS errors
-		FROM documents`,
-	).Scan(&stats.Scanned, &stats.Indexed, &stats.Skipped, &stats.Deleted, &stats.Errors)
+	lifecycle, err := s.documentLifecycle(ctx, db)
 	if err != nil {
 		return model.CorpusStats{}, err
 	}
+	stats.Scanned, stats.Indexed, stats.Skipped = lifecycle.Scanned, lifecycle.Indexed, lifecycle.Skipped
+	stats.Deleted, stats.Errors = lifecycle.Deleted, lifecycle.Errors
 
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM representations WHERE deleted = 0`).Scan(&stats.Representations); err != nil {
 		return model.CorpusStats{}, err

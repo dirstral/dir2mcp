@@ -44,6 +44,7 @@ func TestListFilesReportsAPendingDocumentAsPending(t *testing.T) {
 	}
 	root := filepath.Join(tmp, "corpus")
 	seedCorpus(t, st, root, seed)
+	seedListedTextChunk(t, st, "notes/indexed.md")
 
 	statuses := listFileStatuses(t, tmp, root, st)
 
