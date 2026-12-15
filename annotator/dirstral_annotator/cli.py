@@ -21,6 +21,11 @@
     # media.shots.detector: serve). Needs the `shots` extra:
     dirstral-annotate serve --news --shots
 
+    # Also answer POST /faces with YuNet face boxes, detection only (dir2mcp
+    # media.faces.engine: serve). Needs the `face-detect` extra and the YuNet
+    # ONNX weights (or set DIRSTRAL_ANNOTATOR_FACE_DETECTOR to their path):
+    dirstral-annotate serve --news --shots --face-detector face_detection_yunet_2023mar.onnx
+
     # Phase-1 accuracy gate against Statcast ground truth
     dirstral-annotate eval game7.mp4 --roster roster.json \
         (--game-pk 745123 | --feed saved-gumbo.json) --anchor "EPOCH=VIDEO_S" \
@@ -40,6 +45,7 @@ the cascade degrades, it doesn't abort.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -52,6 +58,28 @@ from .pipeline import GameConfig, Pipeline, load_games
 from .recognizers.overlay import ReadCacheMismatch
 from .roster import Roster
 from .serve import serve
+
+
+# The path of the YuNet weights, when --face-detector is not given.
+FACE_DETECTOR_ENV = "DIRSTRAL_ANNOTATOR_FACE_DETECTOR"
+
+
+def _face_detector(args):
+    """The /faces backend, or None when no model path is given. A given model
+    that does not load stops startup: the operator asked for the route."""
+    if not getattr(args, "face_detector", None):
+        return None
+    from .facedetect import SCORE_THRESHOLD, yunet_faces  # cv2 is loaded only on request
+
+    threshold = args.face_score_threshold
+    if threshold is None:
+        threshold = SCORE_THRESHOLD
+    if not 0.0 <= threshold <= 1.0:
+        raise SystemExit("--face-score-threshold must be in [0, 1]")
+    try:
+        return yunet_faces(args.face_detector, threshold)
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -117,6 +145,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="also answer POST /shots with TransNetV2 cut times (SPEC 8.10.3); needs the shots extra")
     s.add_argument("--shots-device", default=None, metavar="DEV",
                    help="torch device for --shots (default: cuda when available, else cpu)")
+    s.add_argument("--face-detector", type=Path, metavar="ONNX",
+                   default=os.environ.get(FACE_DETECTOR_ENV) or None,
+                   help="YuNet ONNX weights; also answer POST /faces with face boxes, detection "
+                        f"only (SPEC 8.14); needs the face-detect extra (default: ${FACE_DETECTOR_ENV})")
+    s.add_argument("--face-score-threshold", type=float, default=None, metavar="F",
+                   help="YuNet drops a face below this score (default 0.5); keep it at or below "
+                        "dir2mcp's media.faces.min_score")
     vision_flags(s)
 
     e = sub.add_parser("eval", help="score recognition against Statcast ground truth")
@@ -280,7 +315,9 @@ def main(argv: list[str] | None = None) -> int:
             from .shots import TransNetV2Shots  # torch is loaded only on request
 
             shots = TransNetV2Shots(device=args.shots_device)  # fails loudly without the extra
-        server = serve(_pipeline(args, roster, games), host=args.host, port=args.port, shots=shots)
+        faces = _face_detector(args)
+        server = serve(_pipeline(args, roster, games), host=args.host, port=args.port, shots=shots,
+                       faces=faces)
         print(f"recognition backend listening on http://{args.host}:{server.server_address[1]} "
               f"({len(games)} game binding(s))")
         try:

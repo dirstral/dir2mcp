@@ -1587,7 +1587,9 @@ media:
   backend reads. The backend decodes the frames and answers with a box, a
   score and optional landmarks for each face. The daemon decodes no frame for
   this step. A served face detector can share its process and `base_url` with
-  the served shot detector and the on-screen text backend.
+  the served shot detector and the on-screen text backend. The reference
+  backend is `dirstral-annotate serve --face-detector <weights.onnx>`, which
+  runs OpenCV's YuNet detector (see `annotator/README.md`).
 - **Per-shot values.** For each shot the daemon stores `frames` (its
   keyframes), `face_frames` (keyframes with at least one face), `face_count`
   (the most faces on one keyframe), `face_frame_share` and
