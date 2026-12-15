@@ -1336,71 +1336,30 @@ func writeCLIErrorWithCode(stderr io.Writer, jsonOutput bool, exitCode int, code
 	}
 }
 
-// serializeHits converts search hits into JSON-ready maps for CLI output.
-func serializeHits(hits []model.SearchHit) []map[string]interface{} {
-	out := make([]map[string]interface{}, 0, len(hits))
-	for _, hit := range hits {
-		out = append(out, map[string]interface{}{
-			"chunk_id": hit.ChunkID,
-			"rel_path": hit.RelPath,
-			"doc_type": hit.DocType,
-			"rep_type": hit.RepType,
-			"score":    hit.Score,
-			"snippet":  hit.Snippet,
-			"span":     serializeSpan(hit.Span),
-		})
-	}
-	return out
-}
-
-// serializeCitations converts citations into JSON-ready maps for CLI output.
-func serializeCitations(citations []model.Citation) []map[string]interface{} {
-	out := make([]map[string]interface{}, 0, len(citations))
-	for _, citation := range citations {
-		out = append(out, map[string]interface{}{
-			"chunk_id": citation.ChunkID,
-			"rel_path": citation.RelPath,
-			"span":     serializeSpan(citation.Span),
-		})
-	}
-	return out
-}
-
-// serializeSpan converts a span into a JSON-ready map, shaped per its kind
-// (page, time, or the default line range).
-func serializeSpan(span model.Span) map[string]interface{} {
-	switch strings.ToLower(strings.TrimSpace(span.Kind)) {
-	case "page":
-		return map[string]interface{}{
-			"kind": "page",
-			"page": span.Page,
-		}
-	case "time":
-		return map[string]interface{}{
-			"kind":     "time",
-			"start_ms": span.StartMS,
-			"end_ms":   span.EndMS,
-		}
-	default:
-		return map[string]interface{}{
-			"kind":       "lines",
-			"start_line": span.StartLine,
-			"end_line":   span.EndLine,
-		}
-	}
-}
-
-// formatSpan renders a span as a compact human-readable token (e.g.
-// "page:3", "time:1000-2000", or "lines:10-20").
+// formatSpan renders the same location with and without a daemon. A zero
+// timestamp is valid, but lines and pages start at one.
 func formatSpan(span model.Span) string {
 	switch strings.ToLower(strings.TrimSpace(span.Kind)) {
+	case "lines":
+		if span.StartLine > 0 && span.EndLine >= span.StartLine {
+			return fmt.Sprintf("L%d-L%d", span.StartLine, span.EndLine)
+		}
 	case "page":
-		return fmt.Sprintf("page:%d", span.Page)
+		if span.Page > 0 {
+			return fmt.Sprintf("page:%d", span.Page)
+		}
 	case "time":
-		return fmt.Sprintf("time:%d-%d", span.StartMS, span.EndMS)
-	default:
-		return fmt.Sprintf("lines:%d-%d", span.StartLine, span.EndLine)
+		if span.StartMS >= 0 && span.EndMS >= span.StartMS {
+			return fmt.Sprintf("time:%d-%dms", span.StartMS, span.EndMS)
+		}
+	case "region":
+		if r := span.Region; r != nil && r.StartPage > 0 && r.EndPage >= r.StartPage {
+			return fmt.Sprintf("region:%d-%d", r.StartPage, r.EndPage)
+		}
+	case "document":
+		return "document"
 	}
+	return "?"
 }
 
 // tryConsumeGlobalFlag checks if arg matches --flagName or --flagName=value,
