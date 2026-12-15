@@ -55,6 +55,12 @@ make demo                     # record assets/demo.gif again (needs vhs and a lo
 
 ## Release and API notes
 
+`python3 scripts/release_smoke.py --question "…"` expects a generated,
+cited answer to each answerable question. When testing a deployment that
+deliberately has no generator, add `--expect-retrieval-only`. That mode
+requires a cited excerpt with reason `generator_not_configured`. An
+unavailable or failing provider fails either check.
+
 - A pushed `v*` tag runs `.github/workflows/release.yml`, which publishes the
   release with GoReleaser. The Homebrew formula update needs
   `HOMEBREW_TAP_GITHUB_TOKEN` with write access to `dirstral/homebrew-tap`.
