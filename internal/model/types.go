@@ -58,6 +58,10 @@ type Document struct {
 	// FailureSummary.Categories) so the model package does not depend on
 	// internal/store.
 	SkipReason string
+	// ReplaceTitle is a write instruction. An empty Title normally leaves
+	// a previously extracted title alone. A scan replacing the content
+	// can opt out so removing a heading also removes the old title.
+	ReplaceTitle bool `json:"-"`
 }
 
 // SkipReason* enumerate the stable reasons a discovered file is recorded as

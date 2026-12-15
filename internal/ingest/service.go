@@ -2808,9 +2808,16 @@ func (s *Service) resolveNeedsProcessing(ctx context.Context, existingDoc, doc m
 // classification first retires what the old type indexed (SPEC §7.6). The
 // retirement runs before the upsert, so a refused retirement leaves the stored
 // doc_type as it was and the next scan tries again.
-func (s *Service) upsertScannedDocument(ctx context.Context, existingDoc, doc model.Document) error {
+func (s *Service) upsertScannedDocument(ctx context.Context, existingDoc, doc model.Document, content []byte, willGenerateReps bool) error {
 	if err := s.retireOldTypeRepresentations(ctx, existingDoc, doc); err != nil {
 		return err
+	}
+	// The bytes have passed the secret check. Replace a raw heading (or
+	// clear a removed one) in the same write that withholds the done marker.
+	// Structured HTML chooses its title only once extraction has run.
+	if willGenerateReps && s.routesToRawText(doc) && !looksLikeBinaryContent(content) {
+		doc.Title = rawTextTitle(content)
+		doc.ReplaceTitle = true
 	}
 	if err := s.store.UpsertDocument(ctx, doc); err != nil {
 		return fmt.Errorf("upsert document: %w", err)
@@ -2850,9 +2857,7 @@ func (s *Service) retireOldTypeRepresentations(ctx context.Context, existingDoc,
 		}
 		return fmt.Errorf("type change %s to %s: list representations for %s: %w", existingDoc.DocType, doc.DocType, doc.RelPath, err)
 	}
-	keepRawText := doc.Status == string(model.DocumentStatusOK) &&
-		ShouldGenerateRawText(doc.DocType) &&
-		(doc.DocType != "html" || !s.htmlRoutesToStructured(doc.RelPath))
+	keepRawText := doc.Status == string(model.DocumentStatusOK) && s.routesToRawText(doc)
 	ids := make([]int64, 0, len(reps))
 	for _, rep := range reps {
 		if keepRawText && rep.RepType == RepTypeRawText {
@@ -2969,7 +2974,7 @@ func (s *Service) processDocument(ctx context.Context, f DiscoveredFile, secretP
 	// finalize (withholdContentHash captured it before this blank).
 	withholdArchiveContentHash(&doc, needsProcessing)
 
-	if err := s.upsertScannedDocument(ctx, existingDoc, doc); err != nil {
+	if err := s.upsertScannedDocument(ctx, existingDoc, doc, content, willGenerateReps); err != nil {
 		return err
 	}
 	s.observeDocumentTransition(existingDoc, doc)
@@ -3966,7 +3971,7 @@ func (s *Service) processDocumentFromContent(ctx context.Context, relPath string
 	// chunks that is never reprocessed (#402; see withholdContentHash).
 	finalContentHash, willGenerateReps := withholdContentHash(&doc, needsProcessing)
 
-	if err := s.upsertScannedDocument(ctx, existingDoc, doc); err != nil {
+	if err := s.upsertScannedDocument(ctx, existingDoc, doc, content, willGenerateReps); err != nil {
 		return err
 	}
 	s.observeDocumentTransition(existingDoc, doc)
@@ -4962,20 +4967,7 @@ func (s *Service) generateRepresentations(ctx context.Context, doc model.Documen
 			s.persistNonFatalDocError(ctx, doc, errBinaryOnRawTextPath, secretPatterns)
 			return true, nil
 		}
-		// we already loaded the file contents earlier in processDocument,
-		// avoid re-reading it by using the new helper method.
-		if err := s.repGen.GenerateRawTextFromContent(ctx, doc, content); err != nil {
-			return false, err
-		}
-		s.addRepresentations(1)
-
-		const titleScanLimit = 4096
-		titleContent := content
-		if len(titleContent) > titleScanLimit {
-			titleContent = titleContent[:titleScanLimit]
-		}
-		s.persistTitleIfFound(ctx, doc, string(titleContent))
-		return false, nil
+		return s.generateRawText(ctx, doc, content)
 	}
 
 	mediaProduced, nonFatalErrored, err := s.generateExtractedAndMediaRepresentations(ctx, doc, content, secretPatterns)
@@ -5222,6 +5214,12 @@ func (s *Service) hasIndexedRepresentations(ctx context.Context, relPath string)
 	return len(reps) > 0
 }
 
+// routesToRawText reports the initial route. Structured HTML may still
+// fall back to raw text after extraction.
+func (s *Service) routesToRawText(doc model.Document) bool {
+	return ShouldGenerateRawText(doc.DocType) && (doc.DocType != "html" || !s.htmlRoutesToStructured(doc.RelPath))
+}
+
 // htmlRoutesToStructured reports whether an html document should be promoted to
 // the structured extraction path (#556 / §7.4.A) instead of flat raw_text: true
 // only when the active extractor is a structured (docling family) engine AND the
@@ -5270,17 +5268,35 @@ func (s *Service) generateHTMLStructured(ctx context.Context, doc model.Document
 			s.getLogger().Printf("html structured extraction produced no structure for %s, using raw_text baseline (§7.4.A)", doc.RelPath)
 		}
 	}
-	// Baseline (§7.4.A): flat raw_text so html is never dropped.
+	// Only now do we know that the HTML needs the raw-text fallback.
+	// Finish the title write before an embedding worker can take a chunk.
+	if err := s.replaceHTMLTitle(ctx, doc, rawTextTitle(content)); err != nil {
+		return false, err
+	}
+	return s.generateRawText(ctx, doc, content)
+}
+
+func rawTextTitle(content []byte) string {
+	const titlePrefixBytes = 4096
+	return ExtractTitle(string(content[:min(len(content), titlePrefixBytes)]))
+}
+
+// A failed replacement leaves the content hash withheld for the next scan.
+// This includes an empty replacement when the old heading has disappeared.
+func (s *Service) replaceHTMLTitle(ctx context.Context, doc model.Document, title string) error {
+	doc.Title = title
+	doc.ReplaceTitle = true
+	if err := s.store.UpsertDocument(ctx, doc); err != nil {
+		return fmt.Errorf("save HTML title: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) generateRawText(ctx context.Context, doc model.Document, content []byte) (bool, error) {
 	if err := s.repGen.GenerateRawTextFromContent(ctx, doc, content); err != nil {
 		return false, err
 	}
 	s.addRepresentations(1)
-	const titleScanLimit = 4096
-	titleContent := content
-	if len(titleContent) > titleScanLimit {
-		titleContent = titleContent[:titleScanLimit]
-	}
-	s.persistTitleIfFound(ctx, doc, string(titleContent))
 	return false, nil
 }
 
@@ -5722,10 +5738,16 @@ func (s *Service) persistStructuredRepresentation(ctx context.Context, doc model
 		return nil
 	}
 
-	if title := strings.TrimSpace(res.Title); title != "" {
-		s.persistTitle(ctx, doc, title)
+	title := strings.TrimSpace(res.Title)
+	if title == "" {
+		title = ExtractTitle(md)
+	}
+	if doc.DocType == "html" {
+		if err := s.replaceHTMLTitle(ctx, doc, title); err != nil {
+			return err
+		}
 	} else {
-		s.persistTitleIfFound(ctx, doc, md)
+		s.persistTitle(ctx, doc, title)
 	}
 
 	decision := s.screenOutputQuality(ctx, doc, qualityKindOCR, md, quality.Context{

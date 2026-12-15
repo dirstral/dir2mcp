@@ -1207,8 +1207,8 @@ func (s *SQLiteStore) UpsertDocument(ctx context.Context, doc model.Document) er
 	// so a successful re-ingest after a prior error clears the stale message
 	// (caller passes "" for healthy docs, the failure-recovery message
 	// otherwise). Title intentionally uses the CASE-preserve pattern because
-	// title can be extracted *after* the first upsert; error_message has no
-	// such two-phase write, so the always-replace semantics are correct.
+	// title can be extracted after the first upsert. ReplaceTitle lets a
+	// fresh scan discard a title from an obsolete revision explicitly.
 	// Secret-policy re-evaluation mark (SPEC §7.2, spec 0.99.0). The writer's
 	// context carries the identity of the policy it screened this document with
 	// (model.WithSecretPolicyIdentity). The statement compares it with the
@@ -1252,7 +1252,7 @@ func (s *SQLiteStore) UpsertDocument(ctx context.Context, doc model.Document) er
 		   sidecar_fingerprint=excluded.sidecar_fingerprint,
 		   status=excluded.status,
 		   deleted=excluded.deleted,
-		   title=CASE WHEN excluded.title <> '' THEN excluded.title ELSE documents.title END,
+		   title=CASE WHEN @replace_title OR excluded.title <> '' THEN excluded.title ELSE documents.title END,
 		   error_message=excluded.error_message,
 		   skip_reason=excluded.skip_reason,
 		   secret_reeval_pending=CASE
@@ -1272,6 +1272,7 @@ func (s *SQLiteStore) UpsertDocument(ctx context.Context, doc model.Document) er
 		sql.Named("status", normalizeStatus(doc.Status)),
 		sql.Named("deleted", boolToInt(doc.Deleted)),
 		sql.Named("title", strings.TrimSpace(doc.Title)),
+		sql.Named("replace_title", doc.ReplaceTitle),
 		sql.Named("error_message", sanitizeDocErrorMessage(doc.ErrorMessage)),
 		sql.Named("skip_reason", strings.TrimSpace(doc.SkipReason)),
 	)
@@ -2263,7 +2264,7 @@ ranked_spans AS (
 )
 SELECT tc.chunk_id, tc.rel_path, tc.doc_type, tc.rep_type, tc.text, tc.text_hash, tc.index_kind, tc.modality, tc.media_ref, tc.language, tc.chunk_context,
        tc.rep_id, tc.rune_start, tc.rune_end,
-       COALESCE(sp.span_kind, ''), COALESCE(sp.start, 0), COALESCE(sp.end, 0), COALESCE(sp.extra_json, ''), COALESCE(d.mtime_unix, 0)
+       COALESCE(sp.span_kind, ''), COALESCE(sp.start, 0), COALESCE(sp.end, 0), COALESCE(sp.extra_json, ''), COALESCE(d.mtime_unix, 0), COALESCE(d.title, '')
 FROM the_chunk tc
 LEFT JOIN ranked_spans sp ON sp.chunk_id = tc.chunk_id AND sp.rn = 1
 LEFT JOIN documents d ON d.rel_path = tc.rel_path
@@ -2289,9 +2290,10 @@ WHERE `+liveParentDocument, int64(chunkID))
 		spanE     int
 		spanExtra string
 		mtimeUnix int64
+		title     string
 	)
 	if scanErr := row.Scan(&cid, &relPath, &docType, &repType, &text, &thash, &idxKind, &modality, &mediaRef, &language, &chunkCtx,
-		&repID, &runeStart, &runeEnd, &spanK, &spanS, &spanE, &spanExtra, &mtimeUnix); scanErr != nil {
+		&repID, &runeStart, &runeEnd, &spanK, &spanS, &spanE, &spanExtra, &mtimeUnix, &title); scanErr != nil {
 		if errors.Is(scanErr, sql.ErrNoRows) {
 			return model.ChunkTask{}, "", model.ErrNotFound
 		}
@@ -2305,6 +2307,7 @@ WHERE `+liveParentDocument, int64(chunkID))
 	t := model.NewChunkTask(uid, text, idxKind, model.ChunkMetadata{
 		ChunkID:   uid,
 		RelPath:   relPath,
+		Title:     title,
 		DocType:   docType,
 		RepType:   repType,
 		Snippet:   snippet(text, 240),
@@ -3244,7 +3247,7 @@ func pendingQuery(indexKind string, limit int, repID int64) (string, []any) {
 	query := `WITH filtered_chunks AS (
 	            SELECT c.chunk_id, c.rel_path, c.doc_type, c.rep_type, c.text, c.text_hash, c.index_kind, c.modality, c.media_ref, c.language,
 	                   c.chunk_context, COALESCE(c.rep_id, 0) AS rep_id, c.rune_start, c.rune_end,
-	                   COALESCE(d.mtime_unix, 0) AS mtime_unix
+	                   COALESCE(d.mtime_unix, 0) AS mtime_unix, COALESCE(d.title, '') AS title
 	            FROM chunks c
 	            LEFT JOIN documents d ON d.rel_path = c.rel_path
 	            WHERE c.embedding_status = ? AND c.deleted = 0 AND c.chunk_id > 0
@@ -3254,7 +3257,7 @@ func pendingQuery(indexKind string, limit int, repID int64) (string, []any) {
 	          )
 	          SELECT fc.chunk_id, fc.rel_path, fc.doc_type, fc.rep_type, fc.text, fc.text_hash, fc.index_kind, fc.modality, fc.media_ref, fc.language,
 	                 fc.chunk_context, fc.rep_id, fc.rune_start, fc.rune_end,
-	                 COALESCE(sp.span_kind, ''), COALESCE(sp.start, 0), COALESCE(sp."end", 0), COALESCE(sp.extra_json, ''), fc.mtime_unix
+	                 COALESCE(sp.span_kind, ''), COALESCE(sp.start, 0), COALESCE(sp."end", 0), COALESCE(sp.extra_json, ''), fc.mtime_unix, fc.title
 	          FROM filtered_chunks fc
 	          LEFT JOIN spans sp ON sp.span_id = (
 	            SELECT MIN(s.span_id) FROM spans s WHERE s.chunk_id = fc.chunk_id
@@ -3379,8 +3382,9 @@ func scanPendingTasks(ctx context.Context, db *sql.DB, query string, args []any)
 			spanE     int
 			spanExtra string
 			mtimeUnix int64
+			title     string
 		)
-		if err := rows.Scan(&chunkID, &relPath, &docType, &repType, &text, &textHash, &idxKind, &modality, &mediaRef, &language, &chunkCtx, &repID, &runeStart, &runeEnd, &spanK, &spanS, &spanE, &spanExtra, &mtimeUnix); err != nil {
+		if err := rows.Scan(&chunkID, &relPath, &docType, &repType, &text, &textHash, &idxKind, &modality, &mediaRef, &language, &chunkCtx, &repID, &runeStart, &runeEnd, &spanK, &spanS, &spanE, &spanExtra, &mtimeUnix, &title); err != nil {
 			return nil, err
 		}
 		if chunkID <= 0 {
@@ -3391,6 +3395,7 @@ func scanPendingTasks(ctx context.Context, db *sql.DB, query string, args []any)
 		task := model.NewChunkTask(uid, text, idxKind, model.ChunkMetadata{
 			ChunkID:   uid,
 			RelPath:   relPath,
+			Title:     title,
 			DocType:   docType,
 			RepType:   repType,
 			Snippet:   snippet(text, 240),

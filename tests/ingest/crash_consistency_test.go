@@ -96,17 +96,12 @@ func TestProcessDocument_CrashDuringRepsNeverMarksDone(t *testing.T) {
 }
 
 // TestProcessDocument_FinalizePreservesOutOfBandTitle pins the finalizeContentHash
-// regression (#402 follow-up): the title is written out-of-band to the DB row by
-// persistTitleIfFound DURING representation generation, invisible to the by-value
-// doc that finalizeContentHash carries. When finalize stamps the withheld
-// content_hash it must upsert the re-read row (title intact), not the by-value doc
-// — otherwise the freshly-written title is reverted. This asserts the terminal row
-// carries BOTH the extracted title AND the finalized content_hash.
+// regression (#402 follow-up). The initial raw text upsert sets the title on
+// its own copy of the document. Finalization must re-read the stored row so
+// the terminal document has both the title and the finalized content hash.
 func TestProcessDocument_FinalizePreservesOutOfBandTitle(t *testing.T) {
 	root := testutil.TempDir(t)
 	absPath := filepath.Join(root, "note.txt")
-	// A markdown H1 makes ExtractTitle yield a title, so persistTitleIfFound writes
-	// documents.title out-of-band during representation generation.
 	content := "# Regression Title\n\nsome indexable body text goes here"
 	if err := os.WriteFile(absPath, []byte(content), 0o644); err != nil {
 		t.Fatalf("write file: %v", err)
@@ -128,13 +123,13 @@ func TestProcessDocument_FinalizePreservesOutOfBandTitle(t *testing.T) {
 	// Sanity: the title was in fact written out-of-band before finalize ran.
 	sawTitle := false
 	for _, d := range st.upsertedDocs {
-		if d.Title == wantTitle {
+		if d.Title == wantTitle && d.ContentHash == "" {
 			sawTitle = true
 			break
 		}
 	}
 	if !sawTitle {
-		t.Fatalf("expected persistTitleIfFound to write title %q out-of-band; upserts=%d", wantTitle, len(st.upsertedDocs))
+		t.Fatalf("expected title %q before finalization, got %d upserts", wantTitle, len(st.upsertedDocs))
 	}
 
 	// The terminal row must carry BOTH the out-of-band title AND the finalized hash.
