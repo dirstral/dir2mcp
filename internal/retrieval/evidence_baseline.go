@@ -28,9 +28,10 @@ import (
 // shipped probe questions (null_probes.go), take the top cosine of each against
 // the index, and summarize the distribution.
 //
-// RULE. cosine threshold = max(fixed floor, baseline p90). The p90 is the
-// 90th percentile of the probe readings, which a few on-topic probes cannot
-// move (the maximum can, and the spec forbids it). Measured on the benchmark
+// RULE. The floor bounds the calibrated threshold from below. Use the
+// 45th percentile for an index made entirely of transcripts (#1209), where
+// even the median can reject a grounded question. Text and mixed indexes
+// keep p90. Both are robust to a few on-topic probes. On the benchmark
 // corpus with nomic-embed-text (344 questions that do not overlap the
 // published 120, 32 probes): the rule refuses 1.5% of answerable questions,
 // 0% of on-topic unanswerable ones and 26.6% of off-corpus ones; the fixed
@@ -79,8 +80,9 @@ const evidenceBaselineComputeTimeout = 60 * time.Second
 // the key it was computed under, so a reader can tell a stale file from a
 // current one without recomputing anything.
 type evidenceBaselineFile struct {
-	Key      string                 `json:"key"`
-	Baseline model.EvidenceBaseline `json:"baseline"`
+	Key           string                 `json:"key"`
+	Baseline      model.EvidenceBaseline `json:"baseline"`
+	TranscriptP45 *float64               `json:"transcript_p45,omitempty"`
 }
 
 // evidenceBaselineCache is the in-memory half of the cache plus the failure
@@ -137,14 +139,18 @@ func evidenceCosineThreshold(floor float64, baseline *model.EvidenceBaseline, se
 	if !settings.auto || baseline == nil || baseline.Probes == 0 {
 		return floor, model.EvidenceThresholdSourceFloor
 	}
-	if math.IsNaN(baseline.P90) || baseline.P90 <= floor {
+	cutoff := baseline.P90
+	if baseline.TranscriptP45 != nil {
+		cutoff = *baseline.TranscriptP45
+	}
+	if math.IsNaN(cutoff) || cutoff <= floor {
 		return floor, model.EvidenceThresholdSourceFloor
 	}
-	return baseline.P90, model.EvidenceThresholdSourceAuto
+	return cutoff, model.EvidenceThresholdSourceAuto
 }
 
 // EvidenceCosineThreshold is the pure threshold rule of SPEC §9.4.3 for the
-// cosine scale: max(floor, baseline p90) under auto, the pinned value when one
+// cosine scale: max(floor, baseline quantile) under auto, the pinned value when one
 // is set, and the floor when no baseline is available. It returns the value
 // and its source name (model.EvidenceThresholdSource*).
 func EvidenceCosineThreshold(floor float64, baseline *model.EvidenceBaseline, auto bool, pinned float64) (float64, string) {
@@ -160,16 +166,25 @@ func EvidenceCosineThreshold(floor float64, baseline *model.EvidenceBaseline, au
 // definition the benchmark measurement used), so a published number can be
 // reproduced from the raw readings. An empty slice yields a zero baseline.
 func SummarizeNullBaseline(topScores []float64) model.EvidenceBaseline {
+	return summarizeNullBaseline(topScores, false)
+}
+
+func summarizeNullBaseline(topScores []float64, transcriptsOnly bool) model.EvidenceBaseline {
 	if len(topScores) == 0 {
 		return model.EvidenceBaseline{}
 	}
 	sorted := append([]float64(nil), topScores...)
 	sort.Float64s(sorted)
+	var transcriptP45 *float64
+	if transcriptsOnly {
+		transcriptP45 = new(quantileSorted(sorted, 0.45))
+	}
 	return model.EvidenceBaseline{
-		Probes: len(sorted),
-		P50:    quantileSorted(sorted, 0.5),
-		P90:    quantileSorted(sorted, 0.9),
-		Max:    sorted[len(sorted)-1],
+		TranscriptP45: transcriptP45,
+		Probes:        len(sorted),
+		P50:           quantileSorted(sorted, 0.5),
+		P90:           quantileSorted(sorted, 0.9),
+		Max:           sorted[len(sorted)-1],
 	}
 }
 
@@ -275,7 +290,9 @@ func (s *Service) ensureNullBaseline(ctx context.Context, warm bool) (*model.Evi
 
 	c := &s.evidenceBaseline
 	c.mu.Lock()
-	if cached := c.lookup(key, in.stateDir); cached != nil {
+	// Old cache files have no transcript percentile. Also check the kind
+	// when the number of registered chunks stays constant across edits.
+	if cached := c.lookup(key, in.stateDir); cached != nil && (cached.TranscriptP45 != nil) == in.transcriptsOnly {
 		c.mu.Unlock()
 		return cached, nil
 	}
@@ -293,7 +310,7 @@ func (s *Service) ensureNullBaseline(ctx context.Context, warm bool) (*model.Evi
 	c.mu.Unlock()
 
 	computeCtx, cancel := context.WithTimeout(ctx, evidenceBaselineComputeTimeout)
-	baseline, err := computeNullBaseline(computeCtx, in.embedder, in.modelName, in.idx)
+	baseline, err := computeNullBaseline(computeCtx, in)
 	cancel()
 
 	c.mu.Lock()
@@ -317,24 +334,26 @@ func (s *Service) ensureNullBaseline(ctx context.Context, warm bool) (*model.Evi
 	baseline.EmbedModel = in.modelName
 	c.value, c.key, c.failedAt = baseline, key, time.Time{}
 	if in.stateDir != "" {
-		if err := writeEvidenceBaseline(in.stateDir, evidenceBaselineFile{Key: key, Baseline: *baseline}); err != nil {
+		if err := writeEvidenceBaseline(in.stateDir, evidenceBaselineFile{Key: key, Baseline: *baseline, TranscriptP45: baseline.TranscriptP45}); err != nil {
 			s.logf("evidence: cache null baseline: %v", err)
 		}
 	}
-	s.logf("evidence: null baseline over %d probes p50=%.3f p90=%.3f max=%.3f (%s, %d chunks); cosine threshold %.3f",
-		baseline.Probes, baseline.P50, baseline.P90, baseline.Max, in.modelName, in.chunks,
-		math.Max(evidenceThresholds[evidenceScaleCosine], baseline.P90))
+	value, source := evidenceCosineThreshold(evidenceThresholds[evidenceScaleCosine], baseline, in.settings)
+	s.logf("evidence: null baseline over %d probes p50=%.3f p90=%.3f max=%.3f (%s, %d chunks); cosine threshold %.3f (%s)",
+		baseline.Probes, baseline.P50, baseline.P90, baseline.Max, in.modelName, in.chunks, value, source)
 	return baseline, nil
 }
 
 // baselineInputs is the snapshot of service state one computation runs on.
 type baselineInputs struct {
-	modelName string
-	identity  string
-	idx       model.Index
-	embedder  model.Embedder
-	chunks    int
-	stateDir  string
+	transcriptsOnly bool
+	settings        evidenceThresholdSettings
+	modelName       string
+	identity        string
+	idx             model.Index
+	embedder        model.Embedder
+	chunks          int
+	stateDir        string
 }
 
 // baselineInputs reads the inputs under metaMu and the index identity. ok is
@@ -343,11 +362,13 @@ type baselineInputs struct {
 func (s *Service) baselineInputs(ctx context.Context) (baselineInputs, bool) {
 	s.metaMu.RLock()
 	in := baselineInputs{
-		modelName: s.textModel,
-		idx:       s.textIndex,
-		embedder:  s.embedder,
-		chunks:    len(s.chunkByLabel),
-		stateDir:  s.stateDir,
+		transcriptsOnly: s.transcriptChunks > 0 && s.transcriptChunks == len(s.chunkByLabel),
+		settings:        s.evidenceThreshold,
+		modelName:       s.textModel,
+		idx:             s.textIndex,
+		embedder:        s.embedder,
+		chunks:          len(s.chunkByLabel),
+		stateDir:        s.stateDir,
 	}
 	s.metaMu.RUnlock()
 	if in.embedder == nil || in.idx == nil {
@@ -400,8 +421,8 @@ func EvidenceBaselineKey(identity, modelName string, chunks int) string {
 // computeNullBaseline embeds the probe set in one call and reads the top
 // cosine of each probe from the index. It returns nil, nil when the index
 // answers no probe (an empty index).
-func computeNullBaseline(ctx context.Context, embedder model.Embedder, modelName string, idx model.Index) (*model.EvidenceBaseline, error) {
-	vectors, err := embedder.Embed(ctx, modelName, model.EmbedQuery, nullProbes)
+func computeNullBaseline(ctx context.Context, in baselineInputs) (*model.EvidenceBaseline, error) {
+	vectors, err := in.embedder.Embed(ctx, in.modelName, model.EmbedQuery, nullProbes)
 	if err != nil {
 		return nil, fmt.Errorf("embed %d probes: %w", len(nullProbes), err)
 	}
@@ -413,7 +434,7 @@ func computeNullBaseline(ctx context.Context, embedder model.Embedder, modelName
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		hits, err := idx.Search(ctx, vec, 1, model.Filter{})
+		hits, err := in.idx.Search(ctx, vec, 1, model.Filter{})
 		if err != nil {
 			return nil, fmt.Errorf("probe %d: %w", i, err)
 		}
@@ -425,7 +446,7 @@ func computeNullBaseline(ctx context.Context, embedder model.Embedder, modelName
 	if len(tops) == 0 {
 		return nil, nil
 	}
-	baseline := SummarizeNullBaseline(tops)
+	baseline := summarizeNullBaseline(tops, in.transcriptsOnly)
 	baseline.ProbeSet = nullProbeSetVersion
 	baseline.ComputedAt = time.Now().UTC().Format(time.RFC3339)
 	return &baseline, nil
@@ -470,6 +491,7 @@ func loadEvidenceBaselineFile(stateDir string) (*evidenceBaselineFile, error) {
 	if file.Baseline.Probes <= 0 {
 		return nil, nil
 	}
+	file.Baseline.TranscriptP45 = file.TranscriptP45
 	return &file, nil
 }
 

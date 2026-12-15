@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"strings"
+
+	"github.com/dirstral/dir2mcp/internal/model"
 )
 
 // noSpeechIdentitySettingPrefix keys the record of the STT derivation identity
@@ -55,17 +57,9 @@ func (s *SQLiteStore) NoSpeechTranscriptAbsent(ctx context.Context, relPath stri
 		return false, err
 	}
 	for _, t := range types {
-		if isTranscriptRepType(t) {
+		if model.IsTranscriptRepType(t) {
 			return false, nil
 		}
 	}
 	return true, nil
-}
-
-// isTranscriptRepType reports whether repType is a transcript representation:
-// "transcript", a translation ("transcript-<lang>") or another audio track
-// ("transcript@t<N>", with or without a language suffix).
-func isTranscriptRepType(repType string) bool {
-	repType = strings.ToLower(strings.TrimSpace(repType))
-	return repType == "transcript" || strings.HasPrefix(repType, "transcript-") || strings.HasPrefix(repType, "transcript@")
 }

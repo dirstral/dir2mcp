@@ -291,6 +291,9 @@ type Service struct {
 	// so the previous per-index split (chunkByIndex) held a redundant second copy
 	// of every SearchHit; it was collapsed into this one map (issue #429 F4/D1).
 	chunkByLabel map[uint64]model.SearchHit
+	// Count transcript chunks while registering metadata so selecting the
+	// evidence quantile never walks the corpus on a search or ask.
+	transcriptChunks int
 	// axisByLabel records which index axis ("text" or "code") each registered
 	// chunk belongs to, and axisChunks counts them, so index=auto can tell a
 	// mixed corpus from a text-only or code-only one (SPEC §9.1, 0.73.0).
@@ -1402,6 +1405,12 @@ func (s *Service) registerChunkMetadata(label uint64, metadata model.SearchHit) 
 func (s *Service) registerChunkMetadataLocked(label uint64, metadata model.SearchHit) {
 	metadata.Span.Words = nil
 	metadata.Span.Cues = nil
+	if prev, ok := s.chunkByLabel[label]; ok && model.IsTranscriptRepType(prev.RepType) {
+		s.transcriptChunks--
+	}
+	if model.IsTranscriptRepType(metadata.RepType) {
+		s.transcriptChunks++
+	}
 	s.chunkByLabel[label] = metadata
 	s.metadataRegistered = true
 	if relPath := normalizeEvictPath(metadata.RelPath); relPath != "" {
@@ -1514,6 +1523,9 @@ func (s *Service) dropLabels(labels []uint64) {
 	textIndex := s.textIndex
 	codeIndex := s.codeIndex
 	for _, label := range labels {
+		if prev, ok := s.chunkByLabel[label]; ok && model.IsTranscriptRepType(prev.RepType) {
+			s.transcriptChunks--
+		}
 		delete(s.chunkByLabel, label)
 		if axis, ok := s.axisByLabel[label]; ok {
 			s.axisChunks[axis]--
