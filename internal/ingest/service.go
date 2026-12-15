@@ -5299,11 +5299,20 @@ func (s *Service) resolveSidecarTranscript(ctx context.Context, doc model.Docume
 	if forceReindex {
 		return false, s.retireStaleSidecarTranscripts(ctx, doc)
 	}
-	ingested, err := s.ingestSidecarTranscripts(ctx, doc)
+	written, err := s.ingestSidecarTranscriptSet(ctx, doc)
 	if err != nil {
 		return false, err
 	}
-	return ingested || s.secretExcludedThisDoc, nil
+	if s.secretExcludedThisDoc {
+		return true, nil
+	}
+	// §8.6.4 (spec 0.111.0, #1211): a sidecar transcript lasts only as long as
+	// its sidecar. Retire the ones no sidecar of this scan yields, before STT
+	// (or the no-speech verdict) decides what replaces them.
+	if err := s.retireVanishedSidecarTranscripts(ctx, doc, written); err != nil {
+		return false, err
+	}
+	return len(written) > 0, nil
 }
 
 // generateTranscriptOrSidecar resolves a media document's transcript. Subtitle
