@@ -206,14 +206,12 @@ All commands: [docs/cli.md](docs/cli.md).
 
 ## Benchmark
 
-An end-to-end benchmark runs the real binary on a public corpus (120 questions
-from SQuAD 2.0, CC BY-SA 4.0) with local models only (`nomic-embed-text` and
-`qwen2.5:7b`). On the published run, 75% of the answers contain the gold
-answer, 98.7% of the inline citations name the correct file, and dir2mcp
-declines 25% of the questions that the corpus cannot answer. With
-`rag.verify_faithfulness: true` it declines 75%, and 67.5% of the answers
-contain the gold answer. Method, raw results and how to run it again:
-[bench/README.md](bench/README.md).
+The [end-to-end benchmark](bench/README.md) runs 120 SQuAD 2.0 questions
+(CC BY-SA 4.0) with local `nomic-embed-text` and `qwen2.5:7b`. In the first
+published run, 60 of 80 answerable questions returned the reference answer.
+**37 of 80** also cited the reference paragraph inline. In a separate run
+with `rag.verify_faithfulness: true`, those counts were 54 and 32. The two
+runs declined 10 and 30 of the 40 unanswerable questions, respectively.
 
 ## Security
 

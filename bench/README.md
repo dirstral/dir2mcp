@@ -15,6 +15,18 @@ the binary), and the providers in the config file. The default config
 (`bench/config.local.yaml`) uses a local Ollama on its default port,
 `http://127.0.0.1:11434`, with the two models in the Results section.
 
+Give the chat model enough room for the question, all retrieved passages and
+the answer. With the local Qwen model and default `k`, one 120-question run
+sent prompts of 4,538 to 5,458 tokens. With a 4,096-token context, the server
+cut all 109 generation prompts to 2,050 tokens without reporting a tool
+error. Leave room for the default 4,096-token response budget as well.
+For this configuration, set the
+[Ollama context window](https://docs.ollama.com/context-length) to 12,288
+tokens in the app or start the server with
+`OLLAMA_CONTEXT_LENGTH=12288 ollama serve`. Check the active window with
+`ollama ps` during the run. Check the server log for prompt truncation
+before comparing scores.
+
 ```bash
 make bench-e2e                                     # or: make bench-e2e BENCH_CONFIG=my.yaml
 ```
@@ -35,7 +47,7 @@ The runner writes into `bench/work/` (git ignores it):
 | `corpus/*.md` | The corpus that dir2mcp indexes |
 | `questions.jsonl` | The question set with gold data |
 | `state/`, `home/`, `up.log` | The daemon state, its empty HOME, and its log |
-| `results.json` | For each question: answer, `citations[]`, latency, errors |
+| `results.json` | Answer, source and reason, verdicts, `citations[]`, latency and errors for each question |
 | `scores.json`, `summary.md` | The scores |
 
 The daemon gets a clean environment: an empty HOME, PATH and TERM only. No
@@ -92,8 +104,16 @@ dashes).
 **(a) Answer correctness** (answerable questions only):
 
 - *Answer contains a gold answer* (the main number): the normalized answer
-  holds one normalized gold answer as a sequence of whole tokens. A tool error
-  counts as wrong.
+  holds one normalized gold answer as a sequence of whole tokens. This check
+  excludes citation tags and the attribution footer, so a word that appears
+  only in a filename cannot score. The token recall and F1 diagnostics below
+  keep the full generated text for comparison with the published runs.
+- *Answer contains gold and cites the gold line inline* requires the same
+  response to contain the reference answer and a bracketed tag naming the
+  reference file and a line range that covers the SQuAD paragraph. A file-only
+  tag or a match in `citations[]` alone earns no credit. This is a joint text
+  and location check. Paraphrases and alternative evidence can miss it, and
+  matching both does not prove that the passage supports every claim.
 - *Mean gold-token recall*: for each question, the best share of gold-answer
   tokens that occur in the answer. Then the mean.
 - *Mean SQuAD token F1*: the standard SQuAD F1, best over the gold answers.
@@ -119,7 +139,9 @@ range `start_line..end_line` includes the gold line.
 - Supporting-citation rate = share of answerable questions with at least one
   supporting citation. This is the citation recall for a single gold passage.
 
-**(d) Abstention.** An answer abstains when it matches one of the patterns in
+**(d) Abstention.** The server can signal a refusal with
+`evidence=insufficient` or `faithfulness=unsupported`. The scorer also
+checks for one of the patterns in
 `ABSTAIN_PATTERNS` in `score.py`. The patterns include the three fixed texts
 that dir2mcp returns when it does not answer ("Insufficient evidence to answer",
 "No relevant context found", and "I could not verify the answer against the
@@ -140,7 +162,26 @@ The phrase rule is a heuristic. An answer that gives a fact and also says
 to the full response, over all 120 questions. p50 and p95 use the
 nearest-rank method.
 
+**Answer source.** The runner records the initial evidence settings in
+`run.evidence_before_ask`, then records `answer_source` and
+`answer_source_reason` per response. When the server omits the source it defaults to
+generated (SPEC §9.4.5). The retrieval-only rate and each reason's rate use
+all successful calls with source tracking as the denominator. The two
+archived runs predate this tracking, so their rates are unknown (`n/a`).
+
+Tool errors, inconsistent source and reason fields, retrieval-only responses
+and structured refusals earn zero answer and inline support credit. They
+stay in the answerable denominator.
+The returned-citation metrics still describe retrieval. Excerpts and tool
+errors count as neither correct refusals nor false refusals.
+
 ## Results
+
+The joint metric below was recomputed from the saved responses. Run
+`python3 bench/score.py --results bench/results/<run>/results.json` after
+preparing the pinned questions to reproduce it. The original files are
+unchanged. The scorer now also removes structured refusal text from token
+scores, which slightly lowers recall and F1 on the verifier run.
 
 One full run on 2026-09-24. The raw files are in
 [`results/2026-09-24-local-qwen2.5-7b/`](results/2026-09-24-local-qwen2.5-7b/).
@@ -165,6 +206,7 @@ Setup:
 | Metric | Value |
 | --- | --- |
 | (a) Answer contains a gold answer | 75.0% (60/80) |
+| (a) Answer contains gold and cites the gold line inline | 46.25% (37/80) |
 | (a) Mean gold-token recall | 0.837 |
 | (a) Mean SQuAD token F1 (long answers score low) | 0.266 |
 | (b) Inline citation precision, span level | 67.1% (53/79) |
@@ -227,13 +269,17 @@ support. One full run on 2026-09-28, raw files in
 - Binary: `make build` from commit
   `2f9f9c7b8273244d40d05ad0a39ef32f14003b38` (main), `dir2mcp version`
   `dir2mcp v0.11.3-0.20260928164656-2f9f9c7b8273`.
-- Config: `bench/config.local.yaml` plus `rag: {verify_faithfulness: true}`,
-  with `base_url` set to port 21434. The models, the corpus, the questions and
-  the hardware are the same as in the run above.
+- To repeat this run, set `base_url` to port 21434 in a copy of
+  `bench/config.local.yaml` and add the top-level setting
+  `rag_verify_faithfulness: true`. The current config reader ignores a
+  single-line `rag: {...}` mapping. Check the recorded `faithfulness` values
+  to confirm the verifier ran. The models, corpus, questions and hardware
+  were the same as in the run above.
 
 | Metric | Verifier off (2026-09-24) | Verifier on (2026-09-28) |
 | --- | --- | --- |
 | (a) Answer contains a gold answer | 75.0% (60/80) | 67.5% (54/80) |
+| (a) Answer contains gold and cites the gold line inline | 46.25% (37/80) | 40.0% (32/80) |
 | (b) Inline citation precision, file level | 98.7% (78/79) | 100.0% (61/61) |
 | (b) Inline citation precision, span level | 67.1% (53/79) | 60.7% (37/61) |
 | (d) Abstention, all unanswerable | 25.0% (10/40) | 75.0% (30/40) |
