@@ -75,8 +75,8 @@ func SourceSupportsFileWatch(kind string) bool {
 }
 
 // Watch keeps the index in sync with the corpus for the life of ctx. It is
-// intended to run after the initial Run() scan completes, turning a one-shot
-// index into a continuously maintained one.
+// safe to start alongside Run: events are drained during the scan and the
+// worker checks each path on disk once it owns the writer.
 //
 // The mechanism depends on source.kind (SPEC §7.8). A local or NFS corpus gets
 // the fsnotify watcher below. A remote corpus gets a periodic reconcile
@@ -98,9 +98,8 @@ func SourceSupportsFileWatch(kind string) bool {
 //   - The job queue between the two is bounded and lossy. A drop asks for an
 //     immediate coalesced rescan and is logged, so a saturated queue costs one
 //     reconcile, not up to ten minutes of stale content (issue #679).
-//   - The watcher deliberately does NOT toggle indexingState.Running: the
-//     initial scan owns that signal, and a steady-state server picking up the
-//     occasional new file should not flip IndexingComplete back to false.
+//   - A full tree rescan reports running just like the initial scan.
+//     An individual watch job does not change the scan's running flag.
 func (s *Service) Watch(ctx context.Context) error {
 	if s.store == nil {
 		return nil
@@ -183,7 +182,7 @@ func (s *Service) watchRemote(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if err := s.runScan(ctx); err != nil && ctx.Err() == nil {
+			if err := s.Run(ctx); err != nil && ctx.Err() == nil {
 				s.getLogger().Printf("watch: remote corpus rescan: %v", err)
 			}
 		}
@@ -312,7 +311,7 @@ func (w *fsWatchLoop) worker(ctx context.Context, rescanReq <-chan struct{}, don
 			w.process(ctx, job)
 		case <-rescanReq:
 			dropped := w.reportDropsUnderReconcile()
-			if err := w.svc.runScan(ctx); err != nil && ctx.Err() == nil {
+			if err := w.svc.Run(ctx); err != nil && ctx.Err() == nil {
 				w.svc.getLogger().Printf("watch: safety rescan: %v", err)
 				// The scan did not reconcile them after all, so give the drops
 				// back. The next scan then reports the true outstanding number
@@ -565,10 +564,12 @@ type watchSkip struct {
 // process applies a debounced job: index the file, reconcile it, or mark it
 // deleted.
 func (w *fsWatchLoop) process(ctx context.Context, job watchJob) {
-	// A watch job writes a document, so the staged-import poller waits for it
-	// (see runScan).
-	w.svc.editorial.writeMu.RLock()
-	defer w.svc.editorial.writeMu.RUnlock()
+	// Acquire before stat so even a queued rename or delete observes the
+	// latest file, after the previous writer has finished publishing.
+	if err := w.svc.writer().Acquire(ctx, 1); err != nil {
+		return
+	}
+	defer w.svc.writer().Release(1)
 	rel, ok := w.relPath(job.absPath)
 	if !ok {
 		return

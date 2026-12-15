@@ -58,10 +58,6 @@ type editorialState struct {
 	durations map[string]editorialDurationMemo
 	onReport  func(level string, report editorial.Report)
 	reportMu  sync.RWMutex
-	// writeMu separates document writers from the staged-import poller. A
-	// scan and a watch job hold it shared; the poller takes it exclusively
-	// with TryLock, so it checks and applies only while no writer runs.
-	writeMu sync.RWMutex
 	// scansDone counts finished scans. The poller waits for the first one,
 	// because the initial scan applies the staged imports itself.
 	scansDone atomic.Int64
@@ -120,8 +116,10 @@ func (s *Service) HasStagedEditorialImports() bool {
 // records whose inputs changed. It waits until no scan or watch job writes
 // documents. Every scan also applies at its end.
 func (s *Service) ApplyEditorialImports(ctx context.Context) error {
-	s.editorial.writeMu.Lock()
-	defer s.editorial.writeMu.Unlock()
+	if err := s.writer().Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer s.writer().Release(1)
 	return s.runEditorialPass(ctx, false)
 }
 
@@ -144,10 +142,10 @@ func (s *Service) PollEditorialOnce(ctx context.Context) (bool, error) {
 	if s.editorial.scansDone.Load() == 0 {
 		return false, nil
 	}
-	if !s.editorial.writeMu.TryLock() {
+	if !s.writer().TryAcquire(1) {
 		return false, nil
 	}
-	defer s.editorial.writeMu.Unlock()
+	defer s.writer().Release(1)
 	if !s.HasPendingEditorialWork() {
 		return false, nil
 	}
@@ -175,8 +173,10 @@ func (s *Service) RunEditorialPoller(ctx context.Context, interval time.Duration
 // HoldIndexWriteForTest holds the index write lock the way a running scan
 // does, until release is called. Tests use it to show that the poller waits.
 func (s *Service) HoldIndexWriteForTest() (release func()) {
-	s.editorial.writeMu.RLock()
-	return s.editorial.writeMu.RUnlock
+	if err := s.writer().Acquire(context.Background(), 1); err != nil {
+		panic(err)
+	}
+	return func() { s.writer().Release(1) }
 }
 
 // isFullReindex reports whether this scan is a full reindex. A reindex moves

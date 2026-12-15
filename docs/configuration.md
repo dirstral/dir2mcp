@@ -1846,6 +1846,7 @@ ingest:
 
 Notes:
 
+- The watcher collects changes during the initial scan. It waits for the scan to finish before applying queued changes, checking the current file at each path. A safety rescan reports indexing as running for its duration.
 - The watcher runs alongside the existing embedding worker, so newly indexed files become searchable automatically without a manual `reindex`.
 - It is **best-effort, not a correctness guarantee**: a low-frequency safety rescan reconciles anything missed (kernel event coalescing, OS watch limits on very large trees), so the index converges even if individual events are dropped.
 - A **directory** that is removed, or renamed out of the corpus, retires every document below it at once. A filesystem reports one event for the directory, not one per file, so the watcher reconciles the descendants itself instead of leaving them searchable until the next safety rescan.

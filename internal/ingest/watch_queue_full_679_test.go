@@ -112,6 +112,9 @@ func TestWatchQueueFull_BurstReportsOnceAndReconcilesAll(t *testing.T) {
 	if got := rescans.calls(); got != burst {
 		t.Errorf("rescan requests = %d, want one per dropped change (%d)", got, burst)
 	}
+	// handleQueueFull requests the rescan before writing its log entry.
+	// All requests can arrive while the first reporter is still running.
+	waitForLog(t, logs, "internal job queue full")
 	lines := logLinesWith(logs.String(), "internal job queue full")
 	if len(lines) != 1 {
 		t.Fatalf("want exactly one queue-full line for one burst, got %d: %v", len(lines), lines)
