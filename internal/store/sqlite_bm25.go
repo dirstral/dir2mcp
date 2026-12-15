@@ -59,31 +59,18 @@ func (s *SQLiteStore) SearchBM25(ctx context.Context, query string, k int, index
 	defer s.ReleaseDB()
 
 	args := []any{matchExpr}
-	// Resolve each hit's real span from the spans table (LEFT JOIN, 1:1 with a
-	// chunk) so a BM25 hit carries a genuine line/page/time/region span instead
-	// of the degenerate `lines 0-0` placeholder it used to hardcode (issue #403
-	// F6). Doing it here — at the query boundary — makes the span correct
-	// regardless of whether the hybrid metadata cache happens to be warm; the
-	// old code only re-attached a real span on a cache HIT, so a cache miss
-	// (reindex/eviction window) leaked a citation pointing at non-existent line 0.
-	stmt := `SELECT c.chunk_id, c.rel_path, c.doc_type, c.rep_type, c.text, c.language,
-	                COALESCE(d.title, ''), COALESCE(d.mtime_unix, 0),
-	                COALESCE(sp.span_kind, ''), COALESCE(sp.start, 0), COALESCE(sp.end, 0),
-	                COALESCE(sp.extra_json, ''),
-	                bm25(chunks_fts) AS score
-	         FROM chunks_fts
-	         JOIN chunks c ON c.chunk_id = chunks_fts.rowid
-	         LEFT JOIN documents d ON d.rel_path = c.rel_path
-	         -- One span row per chunk. The spans table has no UNIQUE(chunk_id) — a
-	         -- chunk MAY carry multiple span rows (InsertChunkWithSpans accepts a
-	         -- slice), so a bare LEFT JOIN would fan out and count a chunk's BM25
-	         -- score N times, consuming the LIMIT with duplicates (optibot #597).
-	         -- GROUP BY collapses to a single (primary) span per chunk.
-	         LEFT JOIN (SELECT chunk_id, span_kind, start, "end", extra_json
-	                    FROM spans GROUP BY chunk_id) sp ON sp.chunk_id = c.chunk_id
-	         WHERE chunks_fts MATCH ? AND c.deleted = 0
-	               AND c.embedding_status != 'error'
-	               AND ` + liveParentDocument
+	// Rank only eligible chunks. Applying LIMIT before the parent, quarantine
+	// and index filters would let excluded matches crowd out real hits.
+	// Keep the ranking narrow: text, titles and spans are needed only for the
+	// winners. Grouping the whole spans table cost a scan per query (#1213).
+	stmt := `WITH ranked AS MATERIALIZED (
+	           SELECT c.chunk_id, bm25(chunks_fts) AS score
+	           FROM chunks_fts
+	           JOIN chunks c ON c.chunk_id = chunks_fts.rowid
+	           LEFT JOIN documents d ON d.rel_path = c.rel_path
+	           WHERE chunks_fts MATCH ? AND c.deleted = 0
+	                 AND c.embedding_status != 'error'
+	                 AND ` + liveParentDocument
 	if kind := strings.TrimSpace(indexKind); kind != "" {
 		stmt += ` AND c.index_kind = ?`
 		args = append(args, kind)
@@ -92,7 +79,24 @@ func (s *SQLiteStore) SearchBM25(ctx context.Context, query string, k int, index
 	// come first and any NULL-scored rows sink to the bottom of the lexical
 	// ranking. Without this guard SQLite's ASC ordering would float NULLs to the
 	// very top (best position), which is exactly backwards for a missing score.
-	stmt += ` ORDER BY score IS NULL, score, c.chunk_id ASC LIMIT ?`
+	// Pick the first span by ID like NextPending (#732), one indexed lookup
+	// per winner. A bare join could duplicate a multi-span chunk (#597).
+	// Repeat the order outside the CTE: a join need not preserve it.
+	stmt += `
+	           ORDER BY score IS NULL, score, c.chunk_id
+	           LIMIT ?
+	         )
+	         SELECT c.chunk_id, c.rel_path, c.doc_type, c.rep_type, c.text, c.language,
+	                COALESCE(d.title, ''), COALESCE(d.mtime_unix, 0),
+	                COALESCE(sp.span_kind, ''), COALESCE(sp.start, 0), COALESCE(sp."end", 0),
+	                COALESCE(sp.extra_json, ''), ranked.score
+	         FROM ranked
+	         JOIN chunks c ON c.chunk_id = ranked.chunk_id
+	         LEFT JOIN documents d ON d.rel_path = c.rel_path
+	         LEFT JOIN spans sp ON sp.span_id = (
+	           SELECT MIN(s.span_id) FROM spans s WHERE s.chunk_id = ranked.chunk_id
+	         )
+	         ORDER BY ranked.score IS NULL, ranked.score, ranked.chunk_id`
 	args = append(args, k)
 
 	rows, err := db.QueryContext(ctx, stmt, args...)
