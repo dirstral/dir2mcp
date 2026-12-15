@@ -90,8 +90,9 @@ $ dir2mcp install cursor        # Cursor: the server shows in Settings > MCP
 $ dir2mcp install claude        # Claude Desktop: restart it, then ask about the folder
 ```
 
-`dir2mcp status` shows what was indexed, and names every file it skipped with
-the reason. `dir2mcp down` stops the server; `up` resumes incrementally.
+`dir2mcp status` shows indexing totals and skip counts by reason.
+Use `dir2mcp status --skipped` to page through the recorded paths and reasons.
+`dir2mcp down` stops the server. `up` resumes incrementally.
 
 ## What makes it different
 
@@ -100,8 +101,8 @@ the reason. `dir2mcp down` stops the server; `up` resumes incrementally.
   returns exactly the cited span.
 - **Coverage is honest.** A file it could not read, a passage in a language the
   speech model does not cover, or a window of broken transcription is recorded
-  with its reason. `dir2mcp status` and `dir2mcp doctor` name it; nothing is
-  dropped silently.
+  with its reason. Check `dir2mcp status` for the summary and
+  `dir2mcp status --skipped` for individual skipped files.
 - **Any provider, one capability at a time.** Embedding, extraction, speech,
   answers and reranking bind independently, so you can mix providers:
 
@@ -197,7 +198,8 @@ includes a [fully local, no-egress setup](docs/configuration.md#fully-local--no-
 | Command | What it does |
 |---|---|
 | `dir2mcp up` / `down` | Start the server and index the folder; stop it |
-| `dir2mcp status` | What was indexed, and every skipped file with its reason |
+| `dir2mcp status` | Show indexing totals and reasons for skips |
+| `dir2mcp status --skipped` | List recorded skips by path, optionally filtered with `--reason` |
 | `dir2mcp ask "<question>"` | Ask from the terminal |
 | `dir2mcp doctor` | Check the config, the providers and the egress |
 | `dir2mcp reindex` | Index everything again |
