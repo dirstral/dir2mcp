@@ -614,7 +614,10 @@ func (s *Service) ingestSidecarTranscriptSet(ctx context.Context, doc model.Docu
 	if !s.sidecarsEnabled() || !isSidecarMediaType(doc.DocType) {
 		return nil, nil
 	}
-	groups := s.collectSidecarCues(ctx, doc)
+	groups, err := s.collectSidecarCues(ctx, doc)
+	if err != nil {
+		return nil, err
+	}
 	if len(groups) == 0 {
 		return nil, nil
 	}
@@ -684,7 +687,7 @@ func (s *Service) ingestSidecarTranscriptSet(ctx context.Context, doc model.Docu
 	return written, nil
 }
 
-// retireVanishedSidecarTranscripts applies SPEC §8.6.4 (spec 0.111.0, #1211): a
+// retireSidecarTranscripts applies SPEC §8.6.4 (#1211): a
 // sidecar transcript lasts only as long as its sidecar. It runs when the scan
 // derives the document's transcript again (a removed sidecar changes the
 // content_hash, §7.6). Every live transcript an earlier scan ingested from a
@@ -699,15 +702,18 @@ func (s *Service) ingestSidecarTranscriptSet(ctx context.Context, doc model.Docu
 // answered search with the deleted cues. A store without the list and retire
 // capabilities keeps the earlier behavior.
 //
-// With sidecar ingestion off (media.sidecars.enabled: false) the scan does not
-// look for sidecars, so it cannot tell that one is gone, and nothing is retired.
-func (s *Service) retireVanishedSidecarTranscripts(ctx context.Context, doc model.Document, written map[string]struct{}) error {
-	if !s.sidecarsEnabled() || !isSidecarMediaType(doc.DocType) {
+// A forced STT reindex retires every sidecar and its summaries, even when
+// ordinary sidecar discovery is disabled.
+func (s *Service) retireSidecarTranscripts(ctx context.Context, doc model.Document, written map[string]struct{}, force bool) error {
+	if (!force && !s.sidecarsEnabled()) || !isSidecarMediaType(doc.DocType) {
 		return nil
 	}
 	lister, listOK := s.store.(activeRepresentationLister)
 	retirer, retireOK := s.store.(representationRetirer)
 	if !listOK || !retireOK {
+		if force {
+			return s.retireLegacySidecars(ctx, doc)
+		}
 		return nil
 	}
 	reps, err := lister.ActiveRepresentations(ctx, doc.RelPath)
@@ -718,6 +724,19 @@ func (s *Service) retireVanishedSidecarTranscripts(ctx context.Context, doc mode
 		}
 		return fmt.Errorf("list representations for %s: %w", doc.RelPath, err)
 	}
+	ids := obsoleteSidecarIDs(reps, written)
+	if len(ids) == 0 {
+		return nil
+	}
+	retired, err := retirer.SoftDeleteRepresentations(ctx, doc.RelPath, ids)
+	if err != nil {
+		return fmt.Errorf("retire %d sidecar representation(s) of %s: %w", len(ids), doc.RelPath, err)
+	}
+	s.getLogger().Printf("retired %d stale sidecar representation(s) of %s (SPEC §8.6.4)", retired, doc.RelPath)
+	return nil
+}
+
+func obsoleteSidecarIDs(reps []store.RepresentationRow, written map[string]struct{}) []int64 {
 	var ids []int64
 	for _, rep := range reps {
 		if _, kept := written[rep.RepType]; kept {
@@ -727,16 +746,7 @@ func (s *Service) retireVanishedSidecarTranscripts(ctx context.Context, doc mode
 			ids = append(ids, rep.RepID)
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	ids = append(ids, summariesOfRepresentations(reps, ids)...)
-	retired, err := retirer.SoftDeleteRepresentations(ctx, doc.RelPath, ids)
-	if err != nil {
-		return fmt.Errorf("retire %d sidecar transcript representation(s) of %s: %w", len(ids), doc.RelPath, err)
-	}
-	s.getLogger().Printf("retired %d representation(s) of %s: the sidecar transcript's sidecar is gone (SPEC §8.6.4)", retired, doc.RelPath)
-	return nil
+	return append(ids, summariesOfRepresentations(reps, ids)...)
 }
 
 // isSidecarTranscriptRep reports whether rep is a transcript ingested from a
@@ -788,13 +798,14 @@ func (s *Service) sidecarTranscriptWindow() transcriptWindow {
 // resulting cues by language. A per-language sidecar (clip.en.vtt) contributes
 // to its own language; a bilingual TTML contributes to each xml:lang it carries.
 // Each language's cues are sorted by start time for stable, deterministic spans.
-func (s *Service) collectSidecarCues(ctx context.Context, doc model.Document) map[string][]subtitle.Cue {
+func (s *Service) collectSidecarCues(ctx context.Context, doc model.Document) (map[string][]subtitle.Cue, error) {
 	groups := map[string][]subtitle.Cue{}
 	for _, sc := range s.findSidecars(ctx, doc.RelPath) {
 		content, err := s.readSidecar(ctx, sc.RelPath)
 		if err != nil {
-			s.getLogger().Printf("sidecar read %s: %v", sc.RelPath, err)
-			continue
+			// A partial read cannot establish which languages disappeared.
+			// Fail before writing any replacements and retry on the next scan.
+			return nil, fmt.Errorf("read sidecar %s: %w", sc.RelPath, err)
 		}
 		for lang, cues := range parseSidecar(sc, content) {
 			groups[lang] = append(groups[lang], cues...)
@@ -810,7 +821,7 @@ func (s *Service) collectSidecarCues(ctx context.Context, doc model.Document) ma
 		})
 		groups[lang] = cues
 	}
-	return groups
+	return groups, nil
 }
 
 // parseSidecar parses one sidecar file into language-keyed cue sets. VTT/SRT

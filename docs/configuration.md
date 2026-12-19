@@ -865,9 +865,13 @@ Rules:
   a sidecar, and the next scan derives the media's transcript again: STT runs,
   or another sidecar of the media is used. The transcript taken from the removed
   sidecar is retired with its chunks and its summary, also when STT then hears
-  no speech and the media is recorded `no_speech`. With
-  `media.sidecars.enabled: false` dir2mcp does not look for sidecars, and
-  nothing is retired.
+  no speech and the media is recorded `no_speech`. If a discovered sidecar
+  cannot be read, the scan keeps the previous transcripts and retries the
+  document on the next scan. With `media.sidecars.enabled: false`, ordinary
+  scans skip sidecar removal checks. The first scan after re-enabling checks
+  retained transcripts even when the media bytes are unchanged. A forced STT
+  reindex retires prior sidecar transcripts, their chunks and their summaries
+  even when sidecar ingestion is disabled.
 
 **Rendition-suffixed media** (`episode_1080p.mp4`, `episode_720p.mp4`) carries a
 suffix the sidecar usually does not (`episode.ru.vtt`). Set

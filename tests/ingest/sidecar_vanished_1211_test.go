@@ -2,12 +2,14 @@ package tests
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/dirstral/dir2mcp/internal/appstate"
+	"github.com/dirstral/dir2mcp/internal/corpusfs"
 	"github.com/dirstral/dir2mcp/internal/ingest"
 	"github.com/dirstral/dir2mcp/internal/model"
 	"github.com/dirstral/dir2mcp/internal/store"
@@ -37,13 +39,14 @@ func newVanishedSidecarFixture(t *testing.T, sidecars map[string]string) vanishe
 	return fx
 }
 
-func (fx vanishedSidecarFixture) scan(t *testing.T, tr *fakeTranscriber, summarize bool) {
+func (fx vanishedSidecarFixture) service(t *testing.T, tr *fakeTranscriber, summarize, disabled bool) *ingest.Service {
 	t.Helper()
 	cfg := hierarchicalConfig(fx.stateDir)
 	if !summarize {
 		cfg.RetrievalHierarchicalEnabled = false
 	}
 	cfg.RootDir = fx.root
+	cfg.MediaSidecarsDisabled = disabled
 	cfg.STTProvider = "off"
 	svc := mustNewIngestService(t, cfg, fx.st)
 	svc.SetIndexingState(appstate.NewIndexingState(appstate.ModeIncremental))
@@ -52,7 +55,12 @@ func (fx vanishedSidecarFixture) scan(t *testing.T, tr *fakeTranscriber, summari
 	if summarize {
 		svc.SetSummarizer(&fakeSummarizer{out: "summarywordzq of the talk"}, "mistral", "mistral-small-latest")
 	}
-	if err := svc.Run(context.Background()); err != nil {
+	return svc
+}
+
+func (fx vanishedSidecarFixture) scan(t *testing.T, tr *fakeTranscriber, summarize bool) {
+	t.Helper()
+	if err := fx.service(t, tr, summarize, false).Run(context.Background()); err != nil {
 		t.Fatalf("scan: %v", err)
 	}
 }
@@ -213,5 +221,102 @@ func TestSidecarVanished_STTTranscriptReplacesIt(t *testing.T) {
 	}
 	if bm25Hits(t, fx.st, "sttwordzq") == 0 {
 		t.Errorf("the STT transcript gives no lexical hit")
+	}
+}
+
+// A forced STT reindex supersedes the authored source even when discovery is
+// disabled. No speech gives the old summary no replacement to hide behind.
+func TestSidecarVanished_ForceRetiresSummaryWithDiscoveryDisabled(t *testing.T) {
+	t.Parallel()
+	fx := newVanishedSidecarFixture(t, map[string]string{
+		"talk.ru.vtt": "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nsidecarwordzq in the cues\n",
+	})
+	tr := &fakeTranscriber{}
+	fx.scan(t, tr, true)
+	summaryID := repIDForType(t, fx.st, "talk.mp3", model.SummaryRepType)
+	if err := fx.service(t, tr, true, true).Reindex(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if tr.calls != 1 || len(liveSidecarTranscripts(t, fx.st, "talk.mp3")) != 0 {
+		t.Fatal("forced STT did not replace the authored transcript")
+	}
+	assertChunksTombstoned(t, fx.st, summaryID)
+	if bm25Hits(t, fx.st, "summarywordzq") != 0 {
+		t.Fatal("the superseded summary is still searchable")
+	}
+}
+
+func TestSidecarVanished_ReenableWithUnchangedMedia(t *testing.T) {
+	t.Parallel()
+	checkSidecarReenable(t, false)
+}
+
+// An unresolved summarizer prevents the disabled scan from committing its
+// output identity. It can still commit an empty sidecar fingerprint on the
+// media row. Returning to the original config must revisit that row.
+func TestSidecarVanished_ReenableAfterIncompleteReconciliation(t *testing.T) {
+	t.Parallel()
+	checkSidecarReenable(t, true)
+}
+
+func checkSidecarReenable(t *testing.T, unresolvedSummary bool) {
+	t.Helper()
+	fx := newVanishedSidecarFixture(t, map[string]string{
+		"talk.ru.vtt": "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nsidecarwordzq in the cues\n",
+	})
+	tr := &fakeTranscriber{text: "[00:00] sttwordzq is what was said\n[00:03] second line"}
+	fx.scan(t, tr, false)
+	fx.remove(t, "talk.ru.vtt")
+	disabled := fx.service(t, tr, unresolvedSummary, true)
+	if unresolvedSummary {
+		disabled.SetSummarizer(nil, "", "")
+	}
+	if err := disabled.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(liveSidecarTranscripts(t, fx.st, "talk.mp3")) != 1 {
+		t.Fatal("disabled discovery retired a sidecar")
+	}
+	calls := tr.calls
+	fx.scan(t, tr, false)
+	if len(liveSidecarTranscripts(t, fx.st, "talk.mp3")) != 0 || bm25Hits(t, fx.st, "sidecarwordzq") != 0 {
+		t.Fatal("re-enabled discovery trusted the identity from before the disabled scan")
+	}
+	if tr.calls != calls || bm25Hits(t, fx.st, "sttwordzq") == 0 {
+		t.Fatal("reconciliation must preserve the existing machine transcript")
+	}
+}
+
+type unreadableSidecarFS struct{ corpusfs.CorpusFS }
+
+func (fs unreadableSidecarFS) Open(ctx context.Context, relPath string) (io.ReadSeekCloser, error) {
+	if relPath == "talk.ru.vtt" {
+		return nil, os.ErrPermission
+	}
+	return fs.CorpusFS.Open(ctx, relPath)
+}
+
+func TestSidecarVanished_UnreadableSiblingRetriesWholeSet(t *testing.T) {
+	t.Parallel()
+	fx := newVanishedSidecarFixture(t, map[string]string{
+		"talk.ru.vtt": "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nruwordzq in the cues\n",
+	})
+	tr := &fakeTranscriber{}
+	fx.scan(t, tr, true)
+	writeFile(t, filepath.Join(fx.root, "talk.en.vtt"), "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nenwordzq new sibling\n")
+	svc := fx.service(t, tr, true, false)
+	svc.SetCorpusFS(unreadableSidecarFS{corpusfs.NewLocalFS(fx.root)})
+	if err := svc.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if doc := mustGetDoc(t, fx.st, "talk.mp3"); doc.Status != string(model.DocumentStatusError) {
+		t.Fatalf("unreadable sidecar left document status %q, want error", doc.Status)
+	}
+	if got := liveSidecarTranscripts(t, fx.st, "talk.mp3"); len(got) != 1 || got[0] != ingest.TranscriptRepType("ru") || !activeRepTypes(t, fx.st, "talk.mp3")[model.SummaryRepType] {
+		t.Fatalf("a partially readable set changed the previous transcript or summary, got %v", got)
+	}
+	fx.scan(t, tr, true)
+	if got := liveSidecarTranscripts(t, fx.st, "talk.mp3"); len(got) != 2 || tr.calls != 0 {
+		t.Fatalf("retry on unchanged bytes yielded %v, STT called %d times", got, tr.calls)
 	}
 }

@@ -5300,7 +5300,7 @@ func (s *Service) generateHTMLStructured(ctx context.Context, doc model.Document
 // cyclomatic-complexity budget; the behavior is unchanged.
 func (s *Service) resolveSidecarTranscript(ctx context.Context, doc model.Document, forceReindex bool) (bool, error) {
 	if forceReindex {
-		return false, s.retireStaleSidecarTranscripts(ctx, doc)
+		return false, s.retireSidecarTranscripts(ctx, doc, nil, true)
 	}
 	written, err := s.ingestSidecarTranscriptSet(ctx, doc)
 	if err != nil {
@@ -5312,7 +5312,7 @@ func (s *Service) resolveSidecarTranscript(ctx context.Context, doc model.Docume
 	// §8.6.4 (spec 0.111.0, #1211): a sidecar transcript lasts only as long as
 	// its sidecar. Retire the ones no sidecar of this scan yields, before STT
 	// (or the no-speech verdict) decides what replaces them.
-	if err := s.retireVanishedSidecarTranscripts(ctx, doc, written); err != nil {
+	if err := s.retireSidecarTranscripts(ctx, doc, written, false); err != nil {
 		return false, err
 	}
 	return len(written) > 0, nil
@@ -5431,17 +5431,9 @@ func (s *Service) generateTranscriptOrSidecar(ctx context.Context, doc model.Doc
 	return false, mediaVerdictNone, nil
 }
 
-// retireStaleSidecarTranscripts tombstones a media document's existing
-// sidecar-sourced transcript representations before a forced STT reindex
-// regenerates the transcript. Without this, the stale "transcript-<lang>" sidecar
-// rows stay live and surface alongside the fresh STT transcript in
-// retrieval/export (spec §8.6.4). It is a no-op for non-media docs, when the
-// store lacks the optional retirer capability, or when the document has no
-// sidecar transcripts (reported as os.ErrNotExist).
-func (s *Service) retireStaleSidecarTranscripts(ctx context.Context, doc model.Document) error {
-	if !isSidecarMediaType(doc.DocType) {
-		return nil
-	}
+// retireLegacySidecars keeps forced STT reindex working on stores that
+// implement only the older, transcript-specific retirement operation.
+func (s *Service) retireLegacySidecars(ctx context.Context, doc model.Document) error {
 	retirer, ok := s.store.(sidecarTranscriptRetirer)
 	if !ok {
 		return nil
