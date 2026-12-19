@@ -47,6 +47,7 @@ func TestRepoSplitBoundary_CLICommandSurface(t *testing.T) {
 		"support-bundle": {},
 		"service":        {},
 		"annotate":       {},
+		"share":          {},
 		"version":        {},
 	}
 
@@ -230,6 +231,7 @@ func TestRepoSplitBoundary_InternalCLIFileOwnership(t *testing.T) {
 		"service_linux_test.go":                  {},
 		"service_other.go":                       {},
 		"service_test.go":                        {},
+		"share.go":                               {},
 		"status.go":                              {},
 		"status_coverage_test.go":                {},
 		"style.go":                               {},

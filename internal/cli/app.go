@@ -589,15 +589,8 @@ func (a *App) runCommand(ctx context.Context, globalOpts globalOptions, remainin
 	}
 }
 
-// runSimpleCommand dispatches the non-up/down commands (status, reindex,
-// config, bridge, install, uninstall, doctor, print-config, support-bundle,
-// service) plus the legacy shims, returning handled=false when command is
-// none of these.
+// runSimpleCommand handles server operations before checking legacy client shims.
 func (a *App) runSimpleCommand(ctx context.Context, globalOpts globalOptions, command string, args []string) (int, bool) {
-	if code, handled := a.runLegacyShimCommand(ctx, globalOpts, command, args); handled {
-		return code, true
-	}
-
 	switch command {
 	case "status":
 		return a.runStatus(ctx, globalOpts, args), true
@@ -625,8 +618,10 @@ func (a *App) runSimpleCommand(ctx context.Context, globalOpts globalOptions, co
 		return a.runService(ctx, globalOpts, args), true
 	case "annotate":
 		return a.runAnnotate(globalOpts, args), true
+	case "share":
+		return a.runShare(ctx, globalOpts, args), true
 	default:
-		return 0, false
+		return a.runLegacyShimCommand(ctx, globalOpts, command, args)
 	}
 }
 
@@ -634,8 +629,6 @@ func (a *App) runSimpleCommand(ctx context.Context, globalOpts globalOptions, co
 // compatibility shims, returning handled=false when command is none of them.
 func (a *App) runLegacyShimCommand(ctx context.Context, globalOpts globalOptions, command string, args []string) (int, bool) {
 	switch command {
-	case "share":
-		return a.runShare(ctx, globalOpts, args), true
 	case "ask":
 		return a.runAsk(ctx, globalOpts, args), true
 	case "search":
