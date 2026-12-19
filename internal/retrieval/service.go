@@ -4736,7 +4736,11 @@ func (s *Service) collectFilteredCandidates(
 	// defensive checks are needed here.
 	s.metaMu.RLock()
 	overfetchMultiplier := s.overfetchMultiplier
+	registered := s.metadataRegistered
 	s.metaMu.RUnlock()
+	if remote, ok := idx.(candidatePager); ok {
+		return s.collectCandidatePages(ctx, remote, vector, indexName, filters, backendFilter, k, initialSearchFanout(k, overfetchMultiplier), registered)
+	}
 	capHint := k
 	if capHint > 1024 {
 		capHint = 1024
@@ -6023,7 +6027,12 @@ func formatCitationTime(ms int) string {
 	return fmt.Sprintf("%02d:%02d", minutes, seconds)
 }
 
-func matchFilters(hit model.SearchHit, query model.SearchQuery) bool {
+// A publisher grant is an exact allowlist (nil is unrestricted). Check it
+// before ranking and independently of any optional backend pushdown.
+func matchesCandidatePath(hit model.SearchHit, query model.SearchQuery) bool {
+	if _, allowed := query.AllowedPaths[hit.RelPath]; query.AllowedPaths != nil && !allowed {
+		return false
+	}
 	// Orphaned or evicted chunks have an empty RelPath and must never be
 	// surfaced to callers regardless of any other filter criteria.
 	if strings.TrimSpace(hit.RelPath) == "" {
@@ -6047,6 +6056,13 @@ func matchFilters(hit model.SearchHit, query model.SearchQuery) bool {
 		}
 	}
 
+	return true
+}
+
+func matchFilters(hit model.SearchHit, query model.SearchQuery) bool {
+	if !matchesCandidatePath(hit, query) {
+		return false
+	}
 	if !docTypeMatches(query.DocTypes, hit.DocType) {
 		return false
 	}

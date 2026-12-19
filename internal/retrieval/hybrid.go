@@ -129,7 +129,7 @@ func (s *Service) runHybridSearch(
 		}
 		return nil, false
 	}
-	bm25Hits, err := ls.SearchBM25(ctx, query, hybridCandidatePoolSize, indexKind)
+	bm25Hits, err := lexicalCandidates(ctx, ls, query, indexKind, filters)
 	if err != nil {
 		s.logf("hybrid: BM25 search failed, falling back to vector-only: %v", err)
 		return nil, false

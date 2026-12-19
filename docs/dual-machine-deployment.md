@@ -256,6 +256,19 @@ approaching that order of magnitude and query latency matters, switch
 `index.backend` to `qdrant` or `pgvector`, which build real ANN indexes and stay
 sub-linear as the corpus grows.
 
+For selective Qdrant searches, dir2mcp resolves path prefixes, document date
+windows and publisher grants against SQLite first. Up to 65,536 matching
+chunk IDs go to Qdrant as a filter. A broader selection uses paged nearest
+neighbors with local checks so the ID limit never truncates the eligible
+set. Once local metadata is loaded, the server fetches scores and IDs alone
+in pages of at most 8,192 points. Existing Qdrant collections need no
+migration. Very broad scans with selective post-filters can still be slow.
+
+To run the synthetic million-point regression on a disposable local Qdrant
+server, set `DIR2MCP_TEST_QDRANT_PORT=6334` and run
+`go test ./tests/index -run TestQdrantMillionChunkScope1213 -count=1 -timeout 8m`.
+The test creates and removes its own collection.
+
 One caveat on `pgvector`: its `hnsw`/`ivfflat` indexes are capped at
 **2000 dimensions** (`HNSWMaxDim`). Above that, dir2mcp skips the ANN index and
 warns, and the table answers queries by **exact sequential scan**, so you are

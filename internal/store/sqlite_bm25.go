@@ -40,6 +40,12 @@ import (
 // good run. Those chunks stay in the FTS index, so only this query-time filter
 // stops them from being searched and cited while the document is broken.
 func (s *SQLiteStore) SearchBM25(ctx context.Context, query string, k int, indexKind string) ([]model.SearchHit, error) {
+	return s.SearchBM25Scoped(ctx, query, k, indexKind, model.SearchQuery{})
+}
+
+// SearchBM25Scoped applies the path, share and calendar window before top-k. Other
+// predicates and liveness are still checked by retrieval after materialization.
+func (s *SQLiteStore) SearchBM25Scoped(ctx context.Context, query string, k int, indexKind string, scope model.SearchQuery) ([]model.SearchHit, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, nil
@@ -74,6 +80,10 @@ func (s *SQLiteStore) SearchBM25(ctx context.Context, query string, k int, index
 	if kind := strings.TrimSpace(indexKind); kind != "" {
 		stmt += ` AND c.index_kind = ?`
 		args = append(args, kind)
+	}
+	stmt, args, err = applyCandidateScope(stmt, args, "c.rel_path", scope)
+	if err != nil {
+		return nil, err
 	}
 	// `score IS NULL` sorts FALSE(0) before TRUE(1), so non-NULL (real) scores
 	// come first and any NULL-scored rows sink to the bottom of the lexical

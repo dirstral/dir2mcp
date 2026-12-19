@@ -220,12 +220,68 @@ func (i *Index) Search(ctx context.Context, vector []float32, k int, filter mode
 		return []model.IndexHit{}, nil
 	}
 
+	// Direct users of model.Index need the full point payload. Page large
+	// reads too, since that payload contains snippets and paths (#1213).
+	if k <= 256 {
+		return i.queryPage(ctx, vector, 0, k, toQdrantFilter(filter), true)
+	}
+	hits := make([]model.IndexHit, 0, 256)
+	for len(hits) < k {
+		limit := min(k-len(hits), 256)
+		page, err := i.SearchCandidatePage(ctx, vector, len(hits), limit, filter, nil, true)
+		if err != nil {
+			return nil, err
+		}
+		hits = append(hits, page...)
+		if len(page) < limit {
+			break
+		}
+	}
+	return hits, nil
+}
+
+// SearchCandidatePage serves the retrieval service's bounded remote search.
+// nil ids means the whole collection. A non-nil list is a set of allowed
+// labels computed from the local catalog, including predicates the vector
+// payload cannot represent. No point migration is needed for old indexes.
+func (i *Index) SearchCandidatePage(ctx context.Context, vector []float32, offset, limit int, filter model.Filter, ids []uint64, payload bool) ([]model.IndexHit, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(vector) == 0 || offset < 0 || limit <= 0 {
+		return nil, errors.New("invalid candidate page")
+	}
+	if ids != nil && len(ids) == 0 {
+		return nil, nil
+	}
+	present, err := i.collectionPresent(ctx)
+	if err != nil || !present {
+		return nil, err
+	}
+	f := toQdrantFilter(filter)
+	if f == nil {
+		f = &qdrant.Filter{}
+	}
+	// The sentinel must not consume a page slot: a short page means EOF.
+	f.MustNot = append(f.MustNot, qdrant.NewHasID(qdrant.NewIDNum(identityPointID)))
+	if ids != nil {
+		points := make([]*qdrant.PointId, len(ids))
+		for n, id := range ids {
+			points[n] = qdrant.NewIDNum(id)
+		}
+		f.Must = append(f.Must, qdrant.NewHasID(points...))
+	}
+	return i.queryPage(ctx, vector, offset, limit, f, payload)
+}
+
+func (i *Index) queryPage(ctx context.Context, vector []float32, offset, limit int, filter *qdrant.Filter, payload bool) ([]model.IndexHit, error) {
 	points, err := i.client.Query(ctx, &qdrant.QueryPoints{
 		CollectionName: i.collection,
 		Query:          qdrant.NewQueryDense(vector),
-		Limit:          qdrant.PtrOf(uint64(k)),
-		Filter:         toQdrantFilter(filter),
-		WithPayload:    qdrant.NewWithPayload(true),
+		Limit:          qdrant.PtrOf(uint64(limit)),
+		Offset:         qdrant.PtrOf(uint64(offset)),
+		Filter:         filter,
+		WithPayload:    qdrant.NewWithPayload(payload),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("qdrant query: %w", err)
@@ -237,11 +293,11 @@ func (i *Index) Search(ctx context.Context, vector []float32, k int, filter mode
 		if id == identityPointID {
 			continue // never surface the reserved identity sentinel
 		}
-		hits = append(hits, model.IndexHit{
-			ChunkID: id,
-			Score:   p.GetScore(),
-			Payload: qdrantToPayload(id, p.GetPayload()),
-		})
+		hit := model.IndexHit{ChunkID: id, Score: p.GetScore()}
+		if payload {
+			hit.Payload = qdrantToPayload(id, p.GetPayload())
+		}
+		hits = append(hits, hit)
 	}
 	return hits, nil
 }

@@ -972,12 +972,15 @@ func MatchesAnyLiteral(requested, candidate []string) bool {
 }
 
 type SearchQuery struct {
-	Query      string
-	K          int
-	Index      string
-	PathPrefix string
-	FileGlob   string
-	DocTypes   []string
+	// AllowedPaths limits publisher-side candidate selection before reranking.
+	// Nil is unrestricted. A non-nil empty set denies every path.
+	AllowedPaths map[string]struct{} `json:"-"`
+	Query        string
+	K            int
+	Index        string
+	PathPrefix   string
+	FileGlob     string
+	DocTypes     []string
 	// Speaker optionally restricts time-spanned transcript hits to segments
 	// attributed to this stable speaker id (SPEC §8.6.8/§15.2). Empty disables
 	// the filter; a corpus without diarized transcripts returns no
