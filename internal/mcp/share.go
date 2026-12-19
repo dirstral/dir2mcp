@@ -36,6 +36,8 @@ type shareGrant struct {
 	consumer  *shares.Consumer
 }
 
+var errShareDenied = errors.New("share access denied")
+
 func (s *Server) withShares(other http.Handler) http.Handler {
 	path := os.Getenv("DIR2MCP_SHARES_FILE")
 	if path == "" {
@@ -51,10 +53,12 @@ func (s *Server) withShares(other http.Handler) http.Handler {
 			shareUnavailable(w, nil)
 			return
 		}
-		g := s.shareAccess(w, r, path)
-		if g != nil {
-			s.shareRPC(w, r, path, g)
+		g, err := s.shareAccess(r, path)
+		if err != nil {
+			shareFailure(w, nil, err)
+			return
 		}
+		s.shareRPC(w, r, path, g)
 	}), s.rateLimitMiddleware, s.protocolValidationMiddleware, s.originMiddleware)
 	mux := http.NewServeMux()
 	mux.Handle("/shares/{shareID}/mcp", handler)
@@ -76,23 +80,20 @@ func denyShare(w http.ResponseWriter) {
 	writeError(w, 401, nil, -32000, "share access denied", protocol.ErrorCodeUnauthorized, false)
 }
 
-func (s *Server) shareAccess(w http.ResponseWriter, r *http.Request, path string) *shareGrant {
+func (s *Server) shareAccess(r *http.Request, path string) (*shareGrant, error) {
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !ok || !strings.EqualFold(scheme, "bearer") || token == "" || len(r.Header.Values("Authorization")) != 1 {
-		denyShare(w)
-		return nil
+		return nil, errShareDenied
 	}
 	p, err := shares.Load(path)
 	if err != nil || p.UsesToken(s.authToken) {
-		shareUnavailable(w, nil)
-		return nil
+		return nil, errors.New("invalid share policy")
 	}
 	sh, c, ok := p.Authorize(r.PathValue("shareID"), token, time.Now())
 	if !ok {
-		denyShare(w)
-		return nil
+		return nil, errShareDenied
 	}
-	return &shareGrant{p.Publisher, sh, c}
+	return &shareGrant{p.Publisher, sh, c}, nil
 }
 
 func (s *Server) shareRPC(w http.ResponseWriter, r *http.Request, path string, g *shareGrant) {
@@ -161,23 +162,23 @@ func parseShareQuery(raw json.RawMessage) (string, int, bool) {
 	return strings.TrimSpace(query), k, strings.TrimSpace(query) != "" && utf8.RuneCountInString(query) <= 512 && k >= 1 && k <= 20
 }
 
-func shareBudgetOK(w http.ResponseWriter, id any, err error) bool {
-	if err == nil {
-		return true
-	}
-	if errors.Is(err, shares.ErrQuota) {
+func shareFailure(w http.ResponseWriter, id any, err error) {
+	switch {
+	case errors.Is(err, errShareDenied):
+		denyShare(w)
+	case errors.Is(err, shares.ErrQuota):
 		writeError(w, 429, id, -32000, "share quota exceeded", protocol.ErrorCodeRateLimitExceeded, false)
-	} else {
+	default:
 		shareUnavailable(w, id)
 	}
-	return false
 }
 
 func (s *Server) runShareQuery(w http.ResponseWriter, r *http.Request, path string, g *shareGrant, id any, query string, k int) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	db := filepath.Join(s.cfg.StateDir, "share-usage.sqlite")
-	if !shareBudgetOK(w, id, shares.Check(ctx, db, g.publisher, g.share.ID, g.consumer, time.Now())) {
+	if err := shares.Check(ctx, db, g.publisher, g.share.ID, g.consumer, time.Now()); err != nil {
+		shareFailure(w, id, err)
 		return
 	}
 	if s.retriever == nil || s.store == nil {
@@ -194,7 +195,7 @@ func (s *Server) runShareQuery(w http.ResponseWriter, r *http.Request, path stri
 		return
 	}
 	complete, err := s.retriever.IndexingComplete(ctx)
-	result, chars := s.projectShare(ctx, g.share, hits, k)
+	result, chars, selected := s.projectShare(ctx, g.share, hits, k)
 	data := map[string]any{"publisher": g.publisher, "share": g.share.ID, "revision": g.share.Revision,
 		"indexing_complete": err == nil && complete, "hits": result}
 	// Only serialize the explicitly projected result, including in the text
@@ -204,25 +205,49 @@ func (s *Server) runShareQuery(w http.ResponseWriter, r *http.Request, path stri
 		shareUnavailable(w, id)
 		return
 	}
-	// Re-check the actual grant after retrieval. Even a policy replacement
-	// retaining the revision string must invalidate an in-flight disclosure.
-	current := s.shareAccess(w, r, path)
-	if current == nil {
-		return
-	}
-	if !reflect.DeepEqual(g, current) {
-		denyShare(w)
-		return
-	}
-	_, err = shares.Charge(ctx, db, g.publisher, g.share.ID, g.consumer, time.Now(), len(result), chars)
-	if !shareBudgetOK(w, id, err) {
+	// A ledger writer can block while grants expire or content is retired.
+	// Check after acquiring the lock. A refusal rolls back every counter.
+	_, err = shares.ChargeIf(ctx, db, g.publisher, g.share.ID, g.consumer, time.Now(), len(result), chars, func() error {
+		return s.checkShareRelease(ctx, r, path, g, selected)
+	})
+	if err != nil {
+		shareFailure(w, id, err)
 		return
 	}
 	writeResult(w, 200, id, map[string]any{"structuredContent": json.RawMessage(payload), "content": []toolContentItem{{Type: "text", Text: string(payload)}}})
 }
 
-func (s *Server) projectShare(ctx context.Context, sh *shares.Share, hits []model.SearchHit, k int) ([]map[string]any, int) {
+type liveShareStore interface {
+	ChunkTaskByID(context.Context, uint64) (model.ChunkTask, string, error)
+}
+
+func (s *Server) checkShareRelease(ctx context.Context, r *http.Request, path string, g *shareGrant, selected []model.SearchHit) error {
+	// A media parent can stay searchable after a transcript is withdrawn.
+	// A chunk ID can also be reused in place for different text.
+	reader, ok := s.store.(liveShareStore)
+	for _, h := range selected {
+		if !ok || h.ChunkID == 0 {
+			return model.ErrNotFound
+		}
+		task, _, err := reader.ChunkTaskByID(ctx, h.ChunkID)
+		if err != nil || task.Metadata.RelPath != h.RelPath || task.Metadata.RepType != h.RepType ||
+			!strings.Contains(task.Text, h.Snippet) {
+			return model.ErrNotFound
+		}
+	}
+	current, err := s.shareAccess(r, path)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(g, current) {
+		return errShareDenied
+	}
+	return ctx.Err()
+}
+
+func (s *Server) projectShare(ctx context.Context, sh *shares.Share, hits []model.SearchHit, k int) ([]map[string]any, int, []model.SearchHit) {
 	result := make([]map[string]any, 0, k)
+	selected := make([]model.SearchHit, 0, k)
 	chars := 0
 	for _, h := range hits {
 		a, ok := sh.Assets[h.RelPath]
@@ -238,18 +263,20 @@ func (s *Server) projectShare(ctx context.Context, sh *shares.Share, hits []mode
 			continue
 		}
 		snippet = snippet[:min(len(snippet), 480)]
+		h.Snippet = string(snippet)
+		selected = append(selected, h)
 		rep := h.RepType
 		if rep == "" {
 			rep = "text"
 		}
 		result = append(result, map[string]any{"asset_id": a.ID, "title": a.Title, "owner": a.Owner, "license": a.License,
-			"snippet": string(snippet), "rep_type": rep, "score": h.Score, "span": shareSpan(h.Span)})
+			"snippet": h.Snippet, "rep_type": rep, "score": h.Score, "span": shareSpan(h.Span)})
 		chars += len(snippet)
 		if len(result) == k {
 			break
 		}
 	}
-	return result, chars
+	return result, chars, selected
 }
 
 func shareSpan(span model.Span) map[string]any {

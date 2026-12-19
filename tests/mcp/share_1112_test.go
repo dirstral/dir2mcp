@@ -14,6 +14,7 @@ import (
 	"github.com/dirstral/dir2mcp/internal/mcp"
 	"github.com/dirstral/dir2mcp/internal/model"
 	"github.com/dirstral/dir2mcp/internal/shares"
+	"github.com/dirstral/dir2mcp/internal/store"
 )
 
 const (
@@ -37,6 +38,9 @@ type shareFixture struct {
 	handler                    http.Handler
 	policy, ledger, key, admin string
 	ret                        *askAudioRetrieverStub
+	st                         *store.SQLiteStore
+	repID                      int64
+	hit                        model.SearchHit
 }
 
 func setupShare(t *testing.T) *shareFixture {
@@ -48,7 +52,26 @@ func setupShare(t *testing.T) *shareFixture {
 		policy: filepath.Join(cfg.StateDir, "shares.json"),
 		ledger: filepath.Join(cfg.StateDir, "share-usage.sqlite"),
 		ret:    &askAudioRetrieverStub{indexingComplete: true},
+		st:     st,
 	}
+	doc, err := st.GetDocumentByPath(t.Context(), "archive/local.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.repID, err = st.UpsertRepresentation(t.Context(), model.Representation{
+		DocID: doc.DocID, RepHash: "fixture", RepType: "transcript",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.hit = model.SearchHit{RelPath: doc.RelPath, Title: "LOCAL_ONLY", MediaRef: "LOCAL_ONLY",
+		RepType: "transcript", Score: 0.73, Snippet: strings.Repeat("風", 480) + "LOCAL_ONLY",
+		Span: model.Span{Kind: "time", StartMS: 50, EndMS: 100, SpeakerLabel: "LOCAL_ONLY", Attributes: map[string]string{"note": "LOCAL_ONLY"}}}
+	chunk, err := st.InsertChunkWithSpans(t.Context(), model.Chunk{RepID: f.repID, Text: f.hit.Snippet}, []model.Span{f.hit.Span})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.hit.ChunkID = uint64(chunk)
 	t.Setenv("DIR2MCP_SHARES_FILE", f.policy)
 	t.Setenv("DESK_KEY", f.key)
 	f.replace(t, sharePolicy)
@@ -120,9 +143,7 @@ func TestShareProjectionAndQuota(t *testing.T) {
 		return []model.SearchHit{
 			{RelPath: "archive/hidden.txt", Snippet: "LOCAL_ONLY"},
 			{RelPath: "archive/old.txt", Snippet: "LOCAL_ONLY"},
-			{RelPath: "archive/local.mp4", Title: "LOCAL_ONLY", MediaRef: "LOCAL_ONLY", ChunkID: 43,
-				RepType: "transcript", Score: 0.73, Snippet: strings.Repeat("風", 480) + "LOCAL_ONLY",
-				Span: model.Span{Kind: "time", StartMS: 50, EndMS: 100, SpeakerLabel: "LOCAL_ONLY", Attributes: map[string]string{"note": "LOCAL_ONLY"}}},
+			f.hit,
 			{RelPath: "archive/local.mp4", Snippet: "LOCAL_ONLY"},
 		}, nil
 	}
@@ -148,11 +169,38 @@ func TestShareRevokedDuringSearch(t *testing.T) {
 			f := setupShare(t)
 			f.ret.OnSearch = func(model.SearchQuery) ([]model.SearchHit, error) {
 				f.replace(t, tc.policy)
-				return []model.SearchHit{{RelPath: "archive/local.mp4", Snippet: "LOCAL_ONLY"}}, nil
+				return []model.SearchHit{f.hit}, nil
 			}
 			f.post(t, sharePath, f.key, shareCall, 401)
 			if !f.ret.searchCalled.Load() || len(f.ledgerRows(t)) != 0 {
 				t.Fatal("in-flight revocation must cancel a pending disclosure without charge")
+			}
+		})
+	}
+}
+
+func TestShareWithdrawnChunkWithLiveParent(t *testing.T) {
+	for _, action := range []string{"retired", "replaced"} {
+		t.Run(action, func(t *testing.T) {
+			f := setupShare(t)
+			ctx := t.Context()
+			f.ret.OnSearch = func(model.SearchQuery) ([]model.SearchHit, error) {
+				if action == "retired" {
+					if _, err := f.st.SoftDeleteRepresentations(ctx, f.hit.RelPath, []int64{f.repID}); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					id, err := f.st.InsertChunkWithSpans(ctx, model.Chunk{RepID: f.repID, Text: "new text"}, []model.Span{f.hit.Span})
+					if err != nil || uint64(id) != f.hit.ChunkID {
+						t.Fatalf("replace chunk in place: %d %v", id, err)
+					}
+				}
+				return []model.SearchHit{f.hit}, nil
+			}
+			got := f.post(t, sharePath, f.key, shareCall, 503)
+			doc, err := f.st.GetDocumentByPath(ctx, f.hit.RelPath)
+			if err != nil || doc.Deleted || doc.Status != "ok" || strings.Contains(got, "風") || len(f.ledgerRows(t)) != 0 {
+				t.Fatal("expected live parent and no disclosure or charge")
 			}
 		})
 	}
@@ -190,6 +238,12 @@ func TestShareFailsClosed(t *testing.T) {
 	f := setupShare(t)
 	f.ret.searchErr = errors.New("LOCAL_ONLY")
 	f.post(t, sharePath, f.key, shareCall, 503)
+	f.ret.searchErr = nil
+	f.ret.searchCalled.Store(false)
+	f.ret.OnSearch = func(model.SearchQuery) ([]model.SearchHit, error) {
+		t.Fatal("unavailable policy or overlapping credentials allowed retrieval")
+		return nil, nil
+	}
 	f.replace(t, `{"private":"LOCAL_ONLY"}`)
 	f.post(t, sharePath, f.key, shareCall, 503)
 	f.replace(t, sharePolicy)

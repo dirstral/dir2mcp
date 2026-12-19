@@ -37,8 +37,11 @@ func (s *Service) publishVisualOutput(ctx context.Context, state store.VideoShot
 	}
 	s.addRepresentations(1)
 	s.onDocumentSkipMu.Lock()
-	_, counted := s.visualSkips[state.RelPath]
-	delete(s.visualSkips, state.RelPath)
+	pending, ok := s.visualSkips[state.RelPath]
+	counted := ok && pending == (visualSkipRevision{state.DocID, state.ContentHash})
+	if counted {
+		delete(s.visualSkips, state.RelPath)
+	}
 	s.onDocumentSkipMu.Unlock()
 	if counted {
 		s.addSkipped(-1)
@@ -47,27 +50,49 @@ func (s *Service) publishVisualOutput(ctx context.Context, state store.VideoShot
 	return nil
 }
 
+type visualSkipRevision struct {
+	docID int64
+	hash  string
+}
+
 // A no_speech skip is provisional until the end-of-scan visual passes finish.
 // Defer its file_skip event so an indexed video is never reported as skipped.
 func (s *Service) beginVisualSkips() {
 	if s.cfg.CaptionsEnabled || onscreenTextServe(s.cfg) {
 		s.onDocumentSkipMu.Lock()
-		s.visualSkips = make(map[string]struct{})
+		s.visualSkips = make(map[string]visualSkipRevision)
 		s.onDocumentSkipMu.Unlock()
 	}
 }
 
-func (s *Service) deferVisualSkip(path string) bool {
+func (s *Service) deferVisualSkip(doc model.Document) bool {
 	s.onDocumentSkipMu.Lock()
 	defer s.onDocumentSkipMu.Unlock()
 	if s.visualSkips == nil {
 		return false
 	}
-	s.visualSkips[path] = struct{}{}
+	if _, pending := s.visualSkips[doc.RelPath]; pending {
+		// A second skip at the same path replaces the pending event.
+		s.addSkipped(-1)
+	}
+	s.visualSkips[doc.RelPath] = visualSkipRevision{doc.DocID, doc.ContentHash}
 	return true
 }
 
-func (s *Service) flushVisualSkips() {
+// A newly processed video withholds its content hash until its representations
+// commit. Bind the provisional skip to that revision when the marker is saved.
+func (s *Service) finalizeVisualSkip(doc model.Document) {
+	if doc.DocType != "video" || !isNoSpeechSkip(doc) {
+		return
+	}
+	s.onDocumentSkipMu.Lock()
+	defer s.onDocumentSkipMu.Unlock()
+	if pending, ok := s.visualSkips[doc.RelPath]; ok && pending.docID == doc.DocID && pending.hash == "" {
+		s.visualSkips[doc.RelPath] = visualSkipRevision{doc.DocID, doc.ContentHash}
+	}
+}
+
+func (s *Service) flushVisualSkips(ctx context.Context) {
 	s.onDocumentSkipMu.Lock()
 	remaining := s.visualSkips
 	s.visualSkips = nil
@@ -78,6 +103,14 @@ func (s *Service) flushVisualSkips() {
 	}
 	sort.Strings(paths)
 	for _, path := range paths {
-		s.notifyDocumentSkip(model.Document{RelPath: path, DocType: "video", Status: string(model.DocumentStatusSkipped), SkipReason: model.SkipReasonNoSpeech})
+		// A watcher can replace a video while its visual requests are in
+		// flight. The watcher accounts for its own outcome.
+		doc, err := s.store.GetDocumentByPath(ctx, path)
+		if err != nil || doc.Deleted || doc.DocType != "video" || !isNoSpeechSkip(doc) ||
+			remaining[path] != (visualSkipRevision{doc.DocID, doc.ContentHash}) {
+			s.addSkipped(-1)
+			continue
+		}
+		s.notifyDocumentSkip(doc)
 	}
 }

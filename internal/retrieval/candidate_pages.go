@@ -9,7 +9,7 @@ import (
 // Optional index and catalog capabilities (#1213). The vector DB does not
 // have to duplicate SQLite's normalized prefix or document timestamp.
 type candidatePager interface {
-	SearchCandidatePage(ctx context.Context, vector []float32, offset, limit int, filter model.Filter, ids []uint64, payload bool) ([]model.IndexHit, error)
+	SearchCandidates(ctx context.Context, vector []float32, k, fanout int, filter model.Filter, ids []uint64, payload bool, accept func(model.IndexHit) bool) ([]model.IndexHit, error)
 }
 
 type candidateCatalog interface {
@@ -44,26 +44,15 @@ func (s *Service) collectCandidatePages(ctx context.Context, remote candidatePag
 			return nil, nil
 		}
 	}
-	pageSize := 8192
-	if !registered {
-		pageSize = 256
+	// The backend owns pagination. Let it refill until k eligible hits survive
+	// the local checks. Check again when materializing in case of eviction.
+	hits, err := remote.SearchCandidates(ctx, vector, k, fanout, pushed, ids, !registered, func(hit model.IndexHit) bool {
+		return matchFilters(s.searchHitFromIndexHit(indexName, hit), filters)
+	})
+	if err != nil {
+		return nil, err
 	}
-	filtered := make([]model.SearchHit, 0, min(k, 1024))
-	seen := make(map[uint64]struct{}, min(k, 1024))
-	for offset, limit := 0, min(pageSize, fanout); len(filtered) < k; {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		hits, err := remote.SearchCandidatePage(ctx, vector, offset, limit, pushed, ids, !registered)
-		if err != nil {
-			return nil, err
-		}
-		s.collectFilteredHits(hits, indexName, filters, k, seen, &filtered)
-		offset += len(hits)
-		if len(hits) < limit || (ids != nil && offset >= len(ids)) {
-			break
-		}
-		limit = min(limit*2, pageSize)
-	}
+	filtered := make([]model.SearchHit, 0, len(hits))
+	s.collectFilteredHits(hits, indexName, filters, k, make(map[uint64]struct{}, len(hits)), &filtered)
 	return filtered, nil
 }

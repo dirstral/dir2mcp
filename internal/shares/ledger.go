@@ -61,7 +61,9 @@ func ledger(ctx context.Context, path string, readOnly bool) (*sql.DB, error) {
 	if err = f.Close(); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dsn+"&_txlock=immediate")
+	// Acquire the write lock up front so the release check runs after any
+	// waiting for readers or other writers, immediately before commit.
+	db, err := sql.Open("sqlite", dsn+"&_txlock=exclusive")
 	if err != nil {
 		return nil, err
 	}
@@ -118,9 +120,15 @@ func Check(ctx context.Context, dbPath, publisher, share string, c *Consumer, no
 }
 
 // Charge reserves one successful search, its hit count and the total Unicode
-// characters disclosed in snippets. BEGIN IMMEDIATE serializes read-check-write
+// characters disclosed in snippets. BEGIN EXCLUSIVE serializes read-check-write
 // across goroutines and independent processes sharing the same local ledger.
 func Charge(ctx context.Context, dbPath, publisher, share string, c *Consumer, now time.Time, results, characters int) (Usage, error) {
+	return ChargeIf(ctx, dbPath, publisher, share, c, now, results, characters, nil)
+}
+
+// ChargeIf rolls back the charge if the pending disclosure is no longer
+// authorized. The check runs under the ledger lock and must not re-enter it.
+func ChargeIf(ctx context.Context, dbPath, publisher, share string, c *Consumer, now time.Time, results, characters int, check func() error) (Usage, error) {
 	if results < 0 || characters < 0 {
 		return Usage{}, errors.New("shares: invalid usage")
 	}
@@ -153,6 +161,11 @@ func Charge(ctx context.Context, dbPath, publisher, share string, c *Consumer, n
 	if err != nil {
 		return Usage{}, err
 	}
+	if check != nil {
+		if err := check(); err != nil {
+			return Usage{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return Usage{}, err
 	}
@@ -169,6 +182,15 @@ func Report(ctx context.Context, dbPath string) ([]Usage, error) {
 		return nil, err
 	}
 	defer func() { _ = db.Close() }()
+	// A cancelled first write can leave a zero-length file. Opening it
+	// read-only must not initialize a ledger or hide a database error.
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='share_usage')`).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return []Usage{}, nil
+	}
 	rows, err := db.QueryContext(ctx, `
 		SELECT publisher, share, consumer, month, requests, results, characters
 		FROM share_usage ORDER BY publisher, share, consumer, month`)

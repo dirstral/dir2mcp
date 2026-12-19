@@ -80,6 +80,19 @@ func TestLedgerIsolationAndCancellation(t *testing.T) {
 	if _, err := shares.Charge(cancelled, db, "p", "s", c, now, 1, 1); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled charge: %v", err)
 	}
+	if rows, err := shares.Report(ctx, db); err != nil || len(rows) != 0 {
+		t.Fatalf("report after cancelled initialization: %+v %v", rows, err)
+	}
+	if info, err := os.Stat(db); err != nil || info.Size() != 0 {
+		t.Fatal("reading an uninitialized ledger created a schema")
+	}
+	refused := errors.New("publication withdrawn")
+	if _, err := shares.ChargeIf(ctx, db, "p", "s", c, now, 1, 1, func() error { return refused }); !errors.Is(err, refused) {
+		t.Fatalf("withdrawn publication: %v", err)
+	}
+	if rows, err := shares.Report(ctx, db); err != nil || len(rows) != 0 {
+		t.Fatalf("withdrawn publication consumed budget: %+v %v", rows, err)
+	}
 	for _, key := range [][3]string{{"p", "s", "a"}, {"p", "s", "b"}, {"p", "t", "a"}, {"q", "s", "a"}} {
 		c.ID = key[2]
 		if _, err := shares.Charge(ctx, db, key[0], key[1], c, now, 1, 1); err != nil {

@@ -862,8 +862,9 @@ Rules:
 - An extra dotted segment does not bind (`clip.notes.en.vtt`), and neither does
   the media's own extension (`clip.mp4.vtt`).
 - **A sidecar transcript lasts only as long as its sidecar.** Remove or rename
-  a sidecar, and the next scan derives the media's transcript again: STT runs,
-  or another sidecar of the media is used. The transcript taken from the removed
+  a sidecar, and the next scan uses another matching sidecar or falls back to
+  STT when configured. Without either source, the scan produces no replacement
+  transcript. The transcript taken from the removed
   sidecar is retired with its chunks and its summary, also when STT then hears
   no speech and the media is recorded `no_speech`. If a discovered sidecar
   cannot be read, the scan keeps the previous transcripts and retries the

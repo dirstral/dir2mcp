@@ -82,36 +82,116 @@ func TestQdrantCatalogScope1213(t *testing.T) {
 
 type pagedQdrant1213 struct {
 	*stubQdrant
-	t    *testing.T
-	next uint64
+	t              *testing.T
+	next           uint64
+	size           uint64
+	calls, scrolls int
 }
 
 func (s *pagedQdrant1213) Query(_ context.Context, req *qdrant.QueryPoints) ([]*qdrant.ScoredPoint, error) {
-	if req.GetWithPayload().GetEnable() || req.GetLimit() > 8192 || req.GetOffset() != s.next {
-		s.t.Fatalf("unexpected page (next=%d): %v", s.next, req)
+	s.calls++
+	if req.GetWithPayload().GetEnable() || req.GetLimit() > 8192 || req.GetOffset() != 0 {
+		s.t.Fatalf("unexpected page (next=%d, offset=%d, limit=%d)", s.next, req.GetOffset(), req.GetLimit())
 	}
-	const size = 24001
+	if s.scrolls > 0 {
+		var out []*qdrant.ScoredPoint
+		for _, id := range req.GetFilter().GetMust()[0].GetHasId().GetHasId() {
+			if id.GetNum() <= s.next {
+				s.t.Fatal("already examined point in ID batch")
+			}
+			out = append(out, &qdrant.ScoredPoint{Id: id, Score: float32(id.GetNum()) / float32(s.size)})
+		}
+		return out, nil
+	}
+	excluded := req.GetFilter().GetMustNot()[0].GetHasId().GetHasId()
+	if uint64(len(excluded)) != s.next+1 || len(excluded) > 65536 {
+		s.t.Fatalf("expected sentinel and %d examined labels, got %d", s.next, len(excluded))
+	}
 	out := make([]*qdrant.ScoredPoint, 0, req.GetLimit())
-	for end := min(size, req.GetOffset()+req.GetLimit()); s.next < end; {
+	for end := min(s.size, s.next+req.GetLimit()); s.next < end; {
 		s.next++
 		out = append(out, &qdrant.ScoredPoint{Id: qdrant.NewIDNum(s.next), Score: 1})
 	}
 	return out, nil
 }
 
+func (s *pagedQdrant1213) ScrollAndOffset(_ context.Context, req *qdrant.ScrollPoints) ([]*qdrant.RetrievedPoint, *qdrant.PointId, error) {
+	s.scrolls++
+	start := req.GetOffset().GetNum()
+	if req.GetLimit() > 8192 || req.GetWithPayload().GetEnable() {
+		s.t.Fatal("oversized scroll")
+	}
+	var points []*qdrant.RetrievedPoint
+	end := min(s.size+1, start+uint64(req.GetLimit()))
+	for id := start; id < end; id++ {
+		points = append(points, &qdrant.RetrievedPoint{Id: qdrant.NewIDNum(id)})
+	}
+	if end > s.size {
+		return points, nil, nil
+	}
+	return points, qdrant.NewIDNum(end), nil
+}
+
 func TestQdrantBoundedRefill1213(t *testing.T) {
-	s := &pagedQdrant1213{stubQdrant: newStubQdrant(), t: t}
+	for _, size := range []uint64{24001, 90001} {
+		s := &pagedQdrant1213{stubQdrant: newStubQdrant(), t: t, size: size}
+		s.collExists = true
+		idx, err := qdrantindex.NewWithClient(s, qdrantindex.Config{Collection: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := retrieval.NewService(nil, idx, &fakeEmbedder{vectors: [][]float32{{1}}}, nil)
+		svc.SetHybridEnabled(false)
+		svc.SetChunkMetadata(size, model.SearchHit{RelPath: "last.mp4", Language: "nl-NL"})
+		if size > 65536 {
+			// A lower-scoring match on an earlier ID batch cannot end a scroll.
+			svc.SetChunkMetadata(80000, model.SearchHit{RelPath: "early.mp4", Language: "nl-NL"})
+		}
+		hits, err := svc.Search(t.Context(), model.SearchQuery{Index: "text", Query: "meeting", K: 1, Languages: []string{"nl"}})
+		t.Logf("%d points, %d queries and %d ID scrolls", size, s.calls, s.scrolls)
+		if err != nil || len(hits) != 1 || hits[0].ChunkID != size {
+			t.Fatalf("expected the last label despite sparse filter: %v, %v", hits, err)
+		}
+	}
+}
+
+// A high-ranked point disappears and the last point moves to rank one.
+// Offset 256 would now skip it, leaving the direct search a result short.
+type shiftingRanks1213 struct {
+	*stubQdrant
+	calls int
+}
+
+func (s *shiftingRanks1213) Query(_ context.Context, req *qdrant.QueryPoints) ([]*qdrant.ScoredPoint, error) {
+	s.calls++
+	excluded := map[uint64]bool{}
+	for _, id := range req.GetFilter().GetMustNot()[0].GetHasId().GetHasId() {
+		excluded[id.GetNum()] = true
+	}
+	var out []*qdrant.ScoredPoint
+	if s.calls > 1 && !excluded[257] {
+		out = append(out, &qdrant.ScoredPoint{Id: qdrant.NewIDNum(257), Score: 1})
+	}
+	for id := uint64(1); id <= 256; id++ {
+		if excluded[id] || s.calls > 1 && id == 1 {
+			continue
+		}
+		out = append(out, &qdrant.ScoredPoint{Id: qdrant.NewIDNum(id), Score: 0.5})
+	}
+	start := min(uint64(len(out)), req.GetOffset())
+	return out[start:min(start+req.GetLimit(), uint64(len(out)))], nil
+}
+
+func TestQdrantRefillAfterRanksChange1213(t *testing.T) {
+	s := &shiftingRanks1213{stubQdrant: newStubQdrant()}
 	s.collExists = true
 	idx, err := qdrantindex.NewWithClient(s, qdrantindex.Config{Collection: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := retrieval.NewService(nil, idx, &fakeEmbedder{vectors: [][]float32{{1}}}, nil)
-	svc.SetHybridEnabled(false)
-	svc.SetChunkMetadata(24001, model.SearchHit{RelPath: "last.mp4", Language: "nl-NL"})
-	hits, err := svc.Search(t.Context(), model.SearchQuery{Index: "text", Query: "meeting", K: 1, Languages: []string{"nl"}})
-	if err != nil || len(hits) != 1 || hits[0].ChunkID != 24001 {
-		t.Fatalf("expected the last label despite sparse filter: %v, %v", hits, err)
+	hits, err := idx.Search(t.Context(), []float32{1}, 257, model.Filter{})
+	if err != nil || len(hits) != 257 || hits[0].ChunkID != 257 || s.calls != 2 {
+		t.Fatalf("refill: got %d hits in %d queries, err %v", len(hits), s.calls, err)
 	}
 }
 

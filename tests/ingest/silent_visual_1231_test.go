@@ -117,3 +117,50 @@ func TestSilentVisual1231StaleRevisionBlocked(t *testing.T) {
 		t.Fatalf("withheld video in shots pass: %+v, %v", states, err)
 	}
 }
+
+func TestSilentVisual1231DeferredSkipMatchesCurrentRevision(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		replace     bool
+		indexed     bool
+		wantSkipped int
+	}{
+		{"unchanged", false, false, 1},
+		{"replaced", true, false, 0},
+		{"indexed", false, true, 0},
+		{"replacement indexed", true, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCaptionsRig(t)
+			svc := r.service(t, captionsOpts{})
+			_, state, skips := silentVisualService(t, svc)
+			// Simulate a watcher commit while the first caption is in flight.
+			// A failed caption leaves the provisional event for the final flush.
+			r.vis.answer = func(call int, _ []model.Image) (string, error) {
+				if call == 1 {
+					ctx := context.Background()
+					doc, err := r.st.GetDocumentByPath(ctx, "news.mp4")
+					if err != nil || doc.ContentHash == "" || doc.SkipReason != model.SkipReasonNoSpeech {
+						t.Errorf("missing skipped revision: %+v, %v", doc, err)
+						return "", context.Canceled
+					}
+					if tc.replace {
+						doc.ContentHash = "replacement"
+					}
+					if tc.indexed {
+						doc.Status, doc.SkipReason, doc.ErrorMessage = "ok", "", ""
+					}
+					if err := r.st.UpsertDocument(ctx, doc); err != nil {
+						t.Error(err)
+					}
+				}
+				return "", &model.ProviderError{Code: "OPENAI_FAILED", StatusCode: 502}
+			}
+			r.run(t, svc)
+			if r.vis.count() == 0 || len(*skips) != tc.wantSkipped || state.Snapshot().Skipped != int64(tc.wantSkipped) {
+				t.Fatalf("vision calls=%d events=%v counters=%+v", r.vis.count(), *skips, state.Snapshot())
+			}
+		})
+	}
+}

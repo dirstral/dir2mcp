@@ -421,7 +421,7 @@ type Service struct {
 	// is the streaming counterpart of the durable skip_reasons aggregate.
 	onDocumentSkip   func(relPath, docType, reason string)
 	onDocumentSkipMu sync.RWMutex
-	visualSkips      map[string]struct{} // provisional no_speech videos, guarded by onDocumentSkipMu
+	visualSkips      map[string]visualSkipRevision // provisional no_speech videos, guarded by onDocumentSkipMu
 
 	// editorial holds the state of the editorial import apply step (SPEC
 	// §7.11): the lock that keeps one apply at a time, the per-document
@@ -2140,7 +2140,7 @@ func (s *Service) runScan(ctx context.Context) error {
 		return errors.New("ingest store is not configured")
 	}
 	s.beginVisualSkips()
-	defer s.flushVisualSkips()
+	defer s.flushVisualSkips(ctx)
 	// A scan writes documents. The staged-import poller takes this lock
 	// exclusively, so it never applies an import while a scan (initial,
 	// reindex, watch rescan) writes (SPEC §7.11.1, one writer).
@@ -3252,6 +3252,7 @@ func (s *Service) finalizeContentHashForStatus(ctx context.Context, doc *model.D
 		return fmt.Errorf("finalize document content hash: %w", err)
 	}
 	s.observeDocumentTransition(current, current)
+	s.finalizeVisualSkip(current)
 	// The done marker is durable now, so the group key is safe to publish (#691).
 	s.notifyDocumentContentHash(current.RelPath, current.ContentHash)
 	return nil
@@ -5540,7 +5541,7 @@ func (s *Service) handleArchiveDocumentAndNotify(ctx context.Context, doc model.
 // were persisted before the skip_reason column existed, still report a reason
 // rather than an empty string.
 func (s *Service) notifyDocumentSkip(doc model.Document) {
-	if doc.DocType == "video" && isNoSpeechSkip(doc) && s.deferVisualSkip(doc.RelPath) {
+	if doc.DocType == "video" && isNoSpeechSkip(doc) && s.deferVisualSkip(doc) {
 		return
 	}
 	s.onDocumentSkipMu.RLock()

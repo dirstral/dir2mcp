@@ -1,9 +1,11 @@
 package qdrantindex
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/qdrant/go-client/qdrant"
@@ -131,6 +133,10 @@ func (a clientAdapter) Get(ctx context.Context, req *qdrant.GetPoints) ([]*qdran
 	return a.c.Get(ctx, req)
 }
 
+func (a clientAdapter) ScrollAndOffset(ctx context.Context, req *qdrant.ScrollPoints) ([]*qdrant.RetrievedPoint, *qdrant.PointId, error) {
+	return a.c.ScrollAndOffset(ctx, req)
+}
+
 func (a clientAdapter) Close() error { return a.c.Close() }
 
 // Upsert stores (or replaces) the vector and its payload, keyed by
@@ -223,33 +229,17 @@ func (i *Index) Search(ctx context.Context, vector []float32, k int, filter mode
 	// Direct users of model.Index need the full point payload. Page large
 	// reads too, since that payload contains snippets and paths (#1213).
 	if k <= 256 {
-		return i.queryPage(ctx, vector, 0, k, toQdrantFilter(filter), true)
+		return i.queryPage(ctx, vector, k, toQdrantFilter(filter), true)
 	}
-	hits := make([]model.IndexHit, 0, 256)
-	for len(hits) < k {
-		limit := min(k-len(hits), 256)
-		page, err := i.SearchCandidatePage(ctx, vector, len(hits), limit, filter, nil, true)
-		if err != nil {
-			return nil, err
-		}
-		hits = append(hits, page...)
-		if len(page) < limit {
-			break
-		}
-	}
-	return hits, nil
+	return i.SearchCandidates(ctx, vector, k, 256, filter, nil, true, func(model.IndexHit) bool { return true })
 }
 
-// SearchCandidatePage serves the retrieval service's bounded remote search.
-// nil ids means the whole collection. A non-nil list is a set of allowed
-// labels computed from the local catalog, including predicates the vector
-// payload cannot represent. No point migration is needed for old indexes.
-func (i *Index) SearchCandidatePage(ctx context.Context, vector []float32, offset, limit int, filter model.Filter, ids []uint64, payload bool) ([]model.IndexHit, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(vector) == 0 || offset < 0 || limit <= 0 {
-		return nil, errors.New("invalid candidate page")
+// SearchCandidates refills the local post-filter without assuming that two
+// ANN requests agree on the order or even membership of their top results.
+// Every page starts at rank zero and excludes every previously examined ID.
+func (i *Index) SearchCandidates(ctx context.Context, vector []float32, k, fanout int, filter model.Filter, ids []uint64, payload bool, accept func(model.IndexHit) bool) ([]model.IndexHit, error) {
+	if len(vector) == 0 || fanout <= 0 || k <= 0 || accept == nil {
+		return nil, errors.New("invalid candidate search")
 	}
 	if ids != nil && len(ids) == 0 {
 		return nil, nil
@@ -258,28 +248,145 @@ func (i *Index) SearchCandidatePage(ctx context.Context, vector []float32, offse
 	if err != nil || !present {
 		return nil, err
 	}
+	q := candidateQuery{Index: i, vector: vector, filter: filter, payload: payload, k: k,
+		accept: accept, seen: make(map[uint64]struct{}), pageSize: 8192}
+	if payload {
+		q.pageSize = 256
+	}
+	return q.collect(ctx, ids, fanout)
+}
+
+type candidateQuery struct {
+	*Index
+	vector      []float32
+	filter      model.Filter
+	payload     bool
+	k, pageSize int
+	accept      func(model.IndexHit) bool
+	seen        map[uint64]struct{}
+}
+
+func (q *candidateQuery) collect(ctx context.Context, ids []uint64, fanout int) ([]model.IndexHit, error) {
+	const maxExcluded = 65536
+	hits := make([]model.IndexHit, 0, min(q.k, q.pageSize))
+	for limit := min(fanout, q.pageSize); ; limit = min(limit*2, q.pageSize) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		f := candidateFilter(q.filter, ids, q.seen)
+		page, err := q.queryPage(ctx, q.vector, limit, f, q.payload)
+		if err != nil {
+			return nil, err
+		}
+		before := len(q.seen)
+		hits = q.appendNew(hits, page)
+		if len(hits) >= q.k || len(page) < limit || len(q.seen) == before || (ids != nil && len(q.seen) >= len(ids)) {
+			return topCandidates(hits, q.k), nil
+		}
+		if ids == nil && len(q.seen) >= maxExcluded {
+			return q.refillByID(ctx, hits)
+		}
+	}
+}
+
+func (q *candidateQuery) appendNew(hits, page []model.IndexHit) []model.IndexHit {
+	for _, hit := range page {
+		if _, duplicate := q.seen[hit.ChunkID]; duplicate {
+			continue
+		}
+		q.seen[hit.ChunkID] = struct{}{}
+		if q.accept(hit) {
+			hits = append(hits, hit)
+		}
+	}
+	return hits
+}
+
+// With a catalog restriction, shrink the allowlist instead of sending both
+// lists. A broad query excludes the sentinel and previously visited labels.
+func candidateFilter(filter model.Filter, ids []uint64, seen map[uint64]struct{}) *qdrant.Filter {
 	f := toQdrantFilter(filter)
 	if f == nil {
 		f = &qdrant.Filter{}
 	}
-	// The sentinel must not consume a page slot: a short page means EOF.
-	f.MustNot = append(f.MustNot, qdrant.NewHasID(qdrant.NewIDNum(identityPointID)))
 	if ids != nil {
-		points := make([]*qdrant.PointId, len(ids))
-		for n, id := range ids {
-			points[n] = qdrant.NewIDNum(id)
+		points := make([]*qdrant.PointId, 0, len(ids))
+		for _, id := range ids {
+			if _, found := seen[id]; !found {
+				points = append(points, qdrant.NewIDNum(id))
+			}
 		}
 		f.Must = append(f.Must, qdrant.NewHasID(points...))
+		return f
 	}
-	return i.queryPage(ctx, vector, offset, limit, f, payload)
+	points := make([]*qdrant.PointId, 0, len(seen)+1)
+	points = append(points, qdrant.NewIDNum(identityPointID))
+	for id := range seen {
+		points = append(points, qdrant.NewIDNum(id))
+	}
+	f.MustNot = append(f.MustNot, qdrant.NewHasID(points...))
+	return f
 }
 
-func (i *Index) queryPage(ctx context.Context, vector []float32, offset, limit int, filter *qdrant.Filter, payload bool) ([]model.IndexHit, error) {
+func topCandidates(hits []model.IndexHit, k int) []model.IndexHit {
+	slices.SortStableFunc(hits, func(a, b model.IndexHit) int { return cmp.Compare(b.Score, a.Score) })
+	return hits[:min(len(hits), k)]
+}
+
+// For very sparse post-filters an ever-growing exclusion list would eventually
+// exceed the RPC limit. Scroll labels by numeric ID and rank disjoint batches.
+// These batches arrive in ID order, so retain the best k across ALL of them.
+func (q *candidateQuery) refillByID(ctx context.Context, hits []model.IndexHit) ([]model.IndexHit, error) {
+	scroller, ok := q.client.(interface {
+		ScrollAndOffset(context.Context, *qdrant.ScrollPoints) ([]*qdrant.RetrievedPoint, *qdrant.PointId, error)
+	})
+	if !ok {
+		return nil, errors.New("qdrant client requires ID scrolling for deep candidate search")
+	}
+	req := &qdrant.ScrollPoints{CollectionName: q.collection, Filter: toQdrantFilter(q.filter),
+		Limit: qdrant.PtrOf(uint32(q.pageSize)), WithPayload: qdrant.NewWithPayload(false)}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		points, next, err := scroller.ScrollAndOffset(ctx, req)
+		if err != nil {
+			return nil, fmt.Errorf("qdrant scroll candidate labels: %w", err)
+		}
+		ids := make([]uint64, 0, len(points))
+		for _, p := range points {
+			id := p.GetId().GetNum()
+			if _, dup := q.seen[id]; !dup && id != identityPointID {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > 0 {
+			page, err := q.queryPage(ctx, q.vector, len(ids), candidateFilter(q.filter, ids, nil), q.payload)
+			if err != nil {
+				return nil, err
+			}
+			for _, hit := range page {
+				if q.accept(hit) {
+					hits = append(hits, hit)
+				}
+			}
+			hits = topCandidates(hits, q.k)
+		}
+		if next == nil {
+			return topCandidates(hits, q.k), nil
+		}
+		if req.Offset != nil && next.GetNum() <= req.Offset.GetNum() {
+			return nil, errors.New("qdrant candidate cursor did not advance")
+		}
+		req.Offset = next
+	}
+}
+
+func (i *Index) queryPage(ctx context.Context, vector []float32, limit int, filter *qdrant.Filter, payload bool) ([]model.IndexHit, error) {
 	points, err := i.client.Query(ctx, &qdrant.QueryPoints{
 		CollectionName: i.collection,
 		Query:          qdrant.NewQueryDense(vector),
 		Limit:          qdrant.PtrOf(uint64(limit)),
-		Offset:         qdrant.PtrOf(uint64(offset)),
 		Filter:         filter,
 		WithPayload:    qdrant.NewWithPayload(payload),
 	})
