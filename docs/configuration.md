@@ -861,6 +861,18 @@ Rules:
   language or silently suppress STT.
 - An extra dotted segment does not bind (`clip.notes.en.vtt`), and neither does
   the media's own extension (`clip.mp4.vtt`).
+- **A sidecar transcript lasts only as long as its sidecar.** Remove or rename
+  a sidecar, and the next scan uses another matching sidecar or falls back to
+  STT when configured. Without either source, the scan produces no replacement
+  transcript. The transcript taken from the removed
+  sidecar is retired with its chunks and its summary, also when STT then hears
+  no speech and the media is recorded `no_speech`. If a discovered sidecar
+  cannot be read, the scan keeps the previous transcripts and retries the
+  document on the next scan. With `media.sidecars.enabled: false`, ordinary
+  scans skip sidecar removal checks. The first scan after re-enabling checks
+  retained transcripts even when the media bytes are unchanged. A forced STT
+  reindex retires prior sidecar transcripts, their chunks and their summaries
+  even when sidecar ingestion is disabled.
 
 **Rendition-suffixed media** (`episode_1080p.mp4`, `episode_720p.mp4`) carries a
 suffix the sidecar usually does not (`episode.ru.vtt`). Set
@@ -1220,6 +1232,13 @@ file: for unchanged media an empty answer is more probably a backend fault, and
 a reindex against a faulty backend must not erase a whole corpus (SPEC §8.9.4).
 
 ### Shot detection and keyframes
+
+Silent videos, including footage with no audio track, can still be searched.
+Shot detection runs for a video skipped solely because of `no_speech`.
+When captions or on-screen text produce searchable chunks, the document
+becomes `ok`. The stored silence verdict still applies to transcript requests.
+Shots and face boxes alone leave the video skipped. Other skipped videos and
+withheld files stay out of these passes.
 
 Shot detection (SPEC §8.10) finds where a video cuts from one camera take to the
 next. It is off by default. Shots are structure, not text: they add no search
@@ -2100,3 +2119,79 @@ make build-elevenlabs-bridge
 
 If your `dir2mcp` server already uses `--auth none`, you can omit `MCP_TOKEN`
 and `STATE_DIR`.
+
+## Search shares v1
+
+The optional share endpoint gives each named consumer access to excerpts of
+explicitly approved assets. It only supports the `dirstral_search_share` tool.
+The ordinary MCP server still has its own credential and complete tool set.
+
+Set `DIR2MCP_SHARES_FILE` to an absolute JSON file outside the corpus. Set
+distinct, random bearer credentials (at least 16 printable non-space ASCII
+characters) in the named environment variables on the server. Keep these out
+of the JSON, your source tree and shell history. Use a protected state
+directory. For example, with `PRODUCER_TOKEN` provided by your secret manager:
+
+```json
+{
+  "publisher": "wire",
+  "shares": [{
+    "id": "public",
+    "revision": "v1",
+    "path_prefix": "shared/",
+    "assets": {
+      "shared/bulletin.txt": {
+        "id": "bulletin",
+        "title": "Winter construction pause",
+        "owner": "North Sea Wire",
+        "license": "Editorial review"
+      }
+    },
+    "consumers": [{
+      "id": "producer",
+      "scopes": ["search"],
+      "token_env": "PRODUCER_TOKEN",
+      "expires_at": "2030-01-01T00:00:00Z",
+      "per_minute": 15,
+      "monthly": 500,
+      "monthly_chars": 60000
+    }]
+  }]
+}
+```
+
+```sh
+export DIR2MCP_SHARES_FILE=/etc/dir2mcp/shares.json
+dir2mcp share check
+dir2mcp up
+dir2mcp share usage
+```
+
+The share URL on the server is `/shares/public/mcp` for this example. Use
+HTTPS for remote access. Restrict the partner-facing proxy to the share
+endpoint. This profile requires ordinary server authentication and x402 off.
+A search grant allows no file browsing, raw tool access or clip download.
+
+Only exact relative paths under the declared prefix are eligible. Each match
+returns up to 480 Unicode characters plus approved metadata and source
+coordinates. Review all representations of an asset before granting access,
+including transcripts and annotations. Paths describe live files. Replacing
+a file at an allowed path can publish new material. Advance the revision
+when content or licensing changes. The owner and license are descriptive.
+
+Replace the JSON atomically to withdraw a consumer or asset. For example,
+set `consumers` to an empty array, then rename the replacement over the old
+policy. The server rechecks the grant before returning search results.
+Already released excerpts cannot be recalled. To rotate credentials without
+a restart, provision a second environment variable at startup and change
+the grant to reference it. Otherwise restart with a new environment.
+
+Use the same global root and state flags for `share usage` as for `up`.
+The private `share-usage.sqlite` ledger records successful searches, results
+and disclosed snippet characters per publisher, share, consumer and UTC
+month, with a separate fixed UTC minute counter. Quotas survive restarts.
+Repeated excerpts count again. Exhaustion returns 429. Changing the share
+revision does not reset a budget. Keep a single authoritative ledger per
+publisher, including across deployments. Each selected archive sees the
+query and its configured model providers may process it. Use local models
+where the query or corpus must stay on the publisher's infrastructure.

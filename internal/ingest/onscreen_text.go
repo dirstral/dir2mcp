@@ -393,7 +393,7 @@ func (r *onscreenRun) build(ctx context.Context, job onscreenJob, body []byte) e
 	if err != nil {
 		return fmt.Errorf("marshal onscreen_text meta: %w", err)
 	}
-	return r.svc.writeOnscreenTextRepresentation(ctx, r.st, job.state.DocID, computeRepHash([]byte(hashInput)), string(metaJSON), segments)
+	return r.svc.writeOnscreenTextRepresentation(ctx, r.st, job.state, computeRepHash([]byte(hashInput)), string(metaJSON), segments)
 }
 
 // screenLines applies the line screen of SPEC §8.12.6: a normalized text that
@@ -457,7 +457,8 @@ func writeOnscreenHashLine(b *strings.Builder, startMS, endMS int, text string, 
 // writeOnscreenTextRepresentation writes the representation and its chunks
 // in one transaction, unless the active one has the same rep_hash and
 // meta_json.
-func (s *Service) writeOnscreenTextRepresentation(ctx context.Context, st onscreenTextStore, docID int64, repHash, metaJSON string, segments []chunkSegment) error {
+func (s *Service) writeOnscreenTextRepresentation(ctx context.Context, st onscreenTextStore, state store.VideoShotState, repHash, metaJSON string, segments []chunkSegment) error {
+	docID := state.DocID
 	prevHash, prevMeta, found, err := st.ActiveRepresentationState(ctx, docID, RepTypeOnscreenText)
 	if err != nil {
 		return fmt.Errorf("read the onscreen_text representation: %w", err)
@@ -469,18 +470,7 @@ func (s *Service) writeOnscreenTextRepresentation(ctx context.Context, st onscre
 		DocID: docID, RepType: RepTypeOnscreenText, RepHash: repHash,
 		MetaJSON: metaJSON, CreatedUnix: time.Now().Unix(),
 	}
-	err = s.repGen.store.WithTx(ctx, func(tx model.RepresentationStore) error {
-		repID, upsertErr := tx.UpsertRepresentation(ctx, rep)
-		if upsertErr != nil {
-			return fmt.Errorf("upsert onscreen_text representation: %w", upsertErr)
-		}
-		return s.repGen.upsertChunksForRepresentationWithStore(ctx, tx, repID, "text", segments, quarantineDecision{})
-	})
-	if err != nil {
-		return err
-	}
-	s.addRepresentations(1)
-	return nil
+	return s.publishVisualOutput(ctx, state, rep, segments)
 }
 
 // retireOnscreenTextOnMediaChange retires the onscreen_text representation

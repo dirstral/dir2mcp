@@ -1199,6 +1199,64 @@ func (s *SQLiteStore) UpsertDocument(ctx context.Context, doc model.Document) er
 	}
 	defer s.ReleaseDB()
 
+	if !withdrawsOutputs(doc) {
+		return upsertDocumentWith(ctx, db, relPath, doc)
+	}
+	// Hide the parent and tombstone its outputs in one transaction.
+	// Batch, watcher and archive-member writers all pass through this boundary.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := upsertDocumentWith(ctx, tx, relPath, doc); err != nil {
+		return err
+	}
+	if err := retireDocumentOutputs(ctx, tx, relPath); err != nil {
+		// Fail closed even if a cleanup statement aborts. The parent predicate
+		// now hides every chunk; return the error so ingest can retry. In
+		// particular, two-phase secret withholding needs the stamped row (§7.2).
+		return errors.Join(err, tx.Commit())
+	}
+	return tx.Commit()
+}
+
+func retireDocumentOutputs(ctx context.Context, tx *sql.Tx, relPath string) error {
+	// rel_path also covers standalone chunks without a representation id.
+	if _, err := tx.ExecContext(ctx, `UPDATE chunks SET deleted = 1
+		WHERE deleted = 0 AND (rel_path = ? OR rep_id IN (
+			SELECT rep_id FROM representations
+			WHERE doc_id = (SELECT doc_id FROM documents WHERE rel_path = ?)
+		))`, relPath, relPath); err != nil {
+		return fmt.Errorf("withdraw document chunks: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE representations SET deleted = 1
+		WHERE doc_id = (SELECT doc_id FROM documents WHERE rel_path = ?) AND deleted = 0`, relPath); err != nil {
+		return fmt.Errorf("withdraw document representations: %w", err)
+	}
+	return nil
+}
+
+// A transient failure hides the existing chunks and permits recovery (#707).
+// A track refusal retires only that track in ingest, preserving other sources
+// such as an authored transcript (§8.6.13). Whole-document skips and secret
+// exclusions permanently withdraw the earlier outputs (#1151).
+func withdrawsOutputs(doc model.Document) bool {
+	if doc.Deleted {
+		return true
+	}
+	switch model.NormalizeDocumentStatus(doc.Status) {
+	case model.DocumentStatusSecretExcluded:
+		return true
+	case model.DocumentStatusSkipped:
+		reason := strings.TrimSpace(doc.SkipReason)
+		return reason != model.SkipReasonTranscriptPartial && reason != model.SkipReasonLanguageUncovered
+	default:
+		return false
+	}
+}
+
+func upsertDocumentWith(ctx context.Context, db dbExecutor, relPath string, doc model.Document) error {
 	// Lifecycle hook: this is a blind upsert, so the previous status is not
 	// known here and the transition is not checked in the store. A caller that
 	// already holds the previous row records it (model.DocumentLifecycle).
@@ -1232,7 +1290,7 @@ func (s *SQLiteStore) UpsertDocument(ctx context.Context, doc model.Document) er
 		stale    = `(@scan <> '' AND ` + recorded + ` <> '' AND ` + recorded + ` <> @scan)`
 		current  = `(@scan <> '' AND @hash <> '' AND ` + recorded + ` = @scan)`
 	)
-	_, err = db.ExecContext(
+	_, err := db.ExecContext(
 		ctx,
 		`INSERT INTO documents(rel_path, doc_type, source_type, size_bytes, mtime_unix, content_hash, etag, sidecar_fingerprint, status, deleted, title, error_message, skip_reason, secret_reeval_pending)
 		 VALUES(@rel_path, @doc_type, @source_type, @size_bytes, @mtime_unix,
@@ -1252,7 +1310,8 @@ func (s *SQLiteStore) UpsertDocument(ctx context.Context, doc model.Document) er
 		   sidecar_fingerprint=excluded.sidecar_fingerprint,
 		   status=excluded.status,
 		   deleted=excluded.deleted,
-		   title=CASE WHEN excluded.title <> '' THEN excluded.title ELSE documents.title END,
+		   title=CASE WHEN excluded.status = 'secret_excluded' THEN ''
+		              WHEN excluded.title <> '' THEN excluded.title ELSE documents.title END,
 		   error_message=excluded.error_message,
 		   skip_reason=excluded.skip_reason,
 		   secret_reeval_pending=CASE
@@ -2531,23 +2590,7 @@ func (s *SQLiteStore) MarkDocumentDeleted(ctx context.Context, relPath string) e
 	if _, err := tx.ExecContext(ctx, `UPDATE documents SET deleted = 1 WHERE rel_path = ?`, normalizedPath); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`UPDATE representations SET deleted = 1
-		 WHERE doc_id IN (SELECT doc_id FROM documents WHERE rel_path = ?)`,
-		normalizedPath,
-	); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`UPDATE chunks SET deleted = 1
-		 WHERE rep_id IN (
-			SELECT rep_id FROM representations
-			WHERE doc_id IN (SELECT doc_id FROM documents WHERE rel_path = ?)
-		 )`,
-		normalizedPath,
-	); err != nil {
+	if err := retireDocumentOutputs(ctx, tx, normalizedPath); err != nil {
 		return err
 	}
 	// A tombstoned document owns no subtitle write-back artifacts any more (SPEC

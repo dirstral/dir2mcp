@@ -74,9 +74,12 @@ func (s *Service) pipelineOutputIdentity() string {
 	// exactly once, on the first scan after the rule arrived: that scan arms the
 	// pass that re-times every stored translation (#1133), and every later scan
 	// finds the fingerprint recorded.
-	return fmt.Sprintf("translate=%s:%s|summary=%s|translation_spans=%s",
+	// A scan with discovery disabled and a scan with no siblings both save an
+	// empty sidecar fingerprint. Reconcile retained transcripts on re-enable
+	// even when neither the media hash nor the fingerprint changed.
+	return fmt.Sprintf("translate=%s:%s|summary=%s|translation_spans=%s|sidecars=%t",
 		translate, strings.Join(normalizedLanguageList(s.cfg.MediaTranslateTargetLangs), ","), summary,
-		translationSpanRuleSourceSpoken)
+		translationSpanRuleSourceSpoken, s.sidecarsEnabled())
 }
 
 // normalizedLanguageList lower-cases, trims, de-duplicates and sorts a language
@@ -156,6 +159,15 @@ func (s *Service) beginOutputReconciliation(ctx context.Context, forceReindex bo
 		s.getLogger().Printf("output reconciliation: read pipeline output identity failed, skipping this scan: %v", err)
 		return
 	}
+	// With discovery off, a document can commit an empty sidecar fingerprint
+	// before this scan finishes. Invalidate the previous enabled identity now
+	// so an interrupted scan or an unresolved provider cannot make a later
+	// re-enable look like steady state. Only a completed pass records active.
+	if !s.sidecarsEnabled() && strings.HasSuffix(recorded, "|sidecars=true") {
+		if err := identityStore.SetPipelineOutputIdentity(ctx, ""); err != nil {
+			s.getLogger().Printf("output reconciliation: invalidate prior sidecar identity failed: %v", err)
+		}
+	}
 	// The identity may be recorded only when this scan can decide the WHOLE
 	// desired set. An unresolved translator or summarizer makes its half UNKNOWN,
 	// so the pass retires nothing for it. Recording the new identity anyway would
@@ -233,10 +245,11 @@ func (s *Service) reconcileDocumentOutputs(ctx context.Context, relPath string) 
 		// it stays silent. Any other error is a real cleanup miss and is logged.
 		if !errors.Is(err, os.ErrNotExist) {
 			s.getLogger().Printf("output reconciliation: list representations for %s failed: %v", relPath, err)
+			s.reconcileIncomplete = true
 		}
 		return
 	}
-	obsolete := s.obsoleteRepresentations(reps)
+	obsolete := s.obsoleteRepresentations(ctx, relPath, reps)
 	retiredSet := make(map[int64]struct{}, len(obsolete))
 	if len(obsolete) > 0 {
 		retired, err := retirer.SoftDeleteRepresentations(ctx, relPath, obsolete)
@@ -261,14 +274,17 @@ func (s *Service) reconcileDocumentOutputs(ctx context.Context, relPath string) 
 }
 
 // obsoleteRepresentations selects, from a document's active representations, the
-// ones the current configuration no longer asks for. It is pure so the policy is
-// testable without a store.
-func (s *Service) obsoleteRepresentations(reps []store.RepresentationRow) []int64 {
+// ones the current configuration and discovered sidecars no longer supply.
+func (s *Service) obsoleteRepresentations(ctx context.Context, relPath string, reps []store.RepresentationRow) []int64 {
 	wantedLangs, langsKnown := s.desiredTranslationTargets()
 	wantSummaries, summariesKnown := s.desiredSummaryOutputs()
 
-	var obsolete []int64
+	var obsolete, lostSidecars []int64
 	for _, rep := range reps {
+		if s.sidecarsEnabled() && isSidecarTranscriptRep(rep) && len(s.findSidecars(ctx, relPath)) == 0 {
+			lostSidecars = append(lostSidecars, rep.RepID)
+			continue
+		}
 		if lang, ok := translatedTranscriptLanguage(rep); ok {
 			if langsKnown && !containsLanguage(wantedLangs, lang) {
 				obsolete = append(obsolete, rep.RepID)
@@ -279,7 +295,11 @@ func (s *Service) obsoleteRepresentations(reps []store.RepresentationRow) []int6
 			obsolete = append(obsolete, rep.RepID)
 		}
 	}
-	return obsolete
+	// When summaries are switched off the loop already selected all of them.
+	if len(lostSidecars) > 0 && (!summariesKnown || wantSummaries) {
+		obsolete = append(obsolete, summariesOfRepresentations(reps, lostSidecars)...)
+	}
+	return append(obsolete, lostSidecars...)
 }
 
 // desiredTranslationTargets returns the set of target languages the active

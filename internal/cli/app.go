@@ -88,6 +88,7 @@ var commands = map[string]struct{}{
 	"support-bundle": {},
 	"service":        {},
 	"annotate":       {},
+	"share":          {},
 	"version":        {},
 }
 
@@ -588,15 +589,8 @@ func (a *App) runCommand(ctx context.Context, globalOpts globalOptions, remainin
 	}
 }
 
-// runSimpleCommand dispatches the non-up/down commands (status, reindex,
-// config, bridge, install, uninstall, doctor, print-config, support-bundle,
-// service) plus the legacy shims, returning handled=false when command is
-// none of these.
+// runSimpleCommand handles server operations before checking legacy client shims.
 func (a *App) runSimpleCommand(ctx context.Context, globalOpts globalOptions, command string, args []string) (int, bool) {
-	if code, handled := a.runLegacyShimCommand(ctx, globalOpts, command, args); handled {
-		return code, true
-	}
-
 	switch command {
 	case "status":
 		return a.runStatus(ctx, globalOpts, args), true
@@ -624,8 +618,10 @@ func (a *App) runSimpleCommand(ctx context.Context, globalOpts globalOptions, co
 		return a.runService(ctx, globalOpts, args), true
 	case "annotate":
 		return a.runAnnotate(globalOpts, args), true
+	case "share":
+		return a.runShare(ctx, globalOpts, args), true
 	default:
-		return 0, false
+		return a.runLegacyShimCommand(ctx, globalOpts, command, args)
 	}
 }
 
@@ -679,6 +675,7 @@ func (a *App) printUsage() {
 		{"print-config", "print the client config for manual setup (never prints the token for claude-code or cursor)"},
 		{"support-bundle", "collect logs + config + status into a shareable tar.gz"},
 		{"service", "auto-start the daemon at login (macOS launchd): install|uninstall|status"},
+		{"share", "check share policy or report counters: share check | share usage"},
 		{"annotate", "stage external editorial annotations: annotate import <file.jsonl> --source <name> [--key stem|rel_path|content_hash]"},
 		{"version", "print build version"},
 	}

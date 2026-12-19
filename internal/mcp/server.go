@@ -452,7 +452,7 @@ func (s *Server) Handler() http.Handler {
 		s.rpcEnvelopeMiddleware,
 		s.x402Middleware,
 	))
-	return s.corsMiddleware(mux)
+	return s.corsMiddleware(s.withShares(mux))
 }
 
 // corsAllowedMethods returns the methods to advertise for the MCP endpoint.

@@ -421,6 +421,7 @@ type Service struct {
 	// is the streaming counterpart of the durable skip_reasons aggregate.
 	onDocumentSkip   func(relPath, docType, reason string)
 	onDocumentSkipMu sync.RWMutex
+	visualSkips      map[string]visualSkipRevision // provisional no_speech videos, guarded by onDocumentSkipMu
 
 	// editorial holds the state of the editorial import apply step (SPEC
 	// §7.11): the lock that keeps one apply at a time, the per-document
@@ -2138,6 +2139,8 @@ func (s *Service) runScan(ctx context.Context) error {
 	if s.store == nil {
 		return errors.New("ingest store is not configured")
 	}
+	s.beginVisualSkips()
+	defer s.flushVisualSkips(ctx)
 	// A scan writes documents. The staged-import poller takes this lock
 	// exclusively, so it never applies an import while a scan (initial,
 	// reindex, watch rescan) writes (SPEC §7.11.1, one writer).
@@ -3249,6 +3252,7 @@ func (s *Service) finalizeContentHashForStatus(ctx context.Context, doc *model.D
 		return fmt.Errorf("finalize document content hash: %w", err)
 	}
 	s.observeDocumentTransition(current, current)
+	s.finalizeVisualSkip(current)
 	// The done marker is durable now, so the group key is safe to publish (#691).
 	s.notifyDocumentContentHash(current.RelPath, current.ContentHash)
 	return nil
@@ -5297,13 +5301,22 @@ func (s *Service) generateHTMLStructured(ctx context.Context, doc model.Document
 // cyclomatic-complexity budget; the behavior is unchanged.
 func (s *Service) resolveSidecarTranscript(ctx context.Context, doc model.Document, forceReindex bool) (bool, error) {
 	if forceReindex {
-		return false, s.retireStaleSidecarTranscripts(ctx, doc)
+		return false, s.retireSidecarTranscripts(ctx, doc, nil, true)
 	}
-	ingested, err := s.ingestSidecarTranscripts(ctx, doc)
+	written, err := s.ingestSidecarTranscriptSet(ctx, doc)
 	if err != nil {
 		return false, err
 	}
-	return ingested || s.secretExcludedThisDoc, nil
+	if s.secretExcludedThisDoc {
+		return true, nil
+	}
+	// §8.6.4 (spec 0.111.0, #1211): a sidecar transcript lasts only as long as
+	// its sidecar. Retire the ones no sidecar of this scan yields, before STT
+	// (or the no-speech verdict) decides what replaces them.
+	if err := s.retireSidecarTranscripts(ctx, doc, written, false); err != nil {
+		return false, err
+	}
+	return len(written) > 0, nil
 }
 
 // generateTranscriptOrSidecar resolves a media document's transcript. Subtitle
@@ -5419,17 +5432,9 @@ func (s *Service) generateTranscriptOrSidecar(ctx context.Context, doc model.Doc
 	return false, mediaVerdictNone, nil
 }
 
-// retireStaleSidecarTranscripts tombstones a media document's existing
-// sidecar-sourced transcript representations before a forced STT reindex
-// regenerates the transcript. Without this, the stale "transcript-<lang>" sidecar
-// rows stay live and surface alongside the fresh STT transcript in
-// retrieval/export (spec §8.6.4). It is a no-op for non-media docs, when the
-// store lacks the optional retirer capability, or when the document has no
-// sidecar transcripts (reported as os.ErrNotExist).
-func (s *Service) retireStaleSidecarTranscripts(ctx context.Context, doc model.Document) error {
-	if !isSidecarMediaType(doc.DocType) {
-		return nil
-	}
+// retireLegacySidecars keeps forced STT reindex working on stores that
+// implement only the older, transcript-specific retirement operation.
+func (s *Service) retireLegacySidecars(ctx context.Context, doc model.Document) error {
 	retirer, ok := s.store.(sidecarTranscriptRetirer)
 	if !ok {
 		return nil
@@ -5536,6 +5541,9 @@ func (s *Service) handleArchiveDocumentAndNotify(ctx context.Context, doc model.
 // were persisted before the skip_reason column existed, still report a reason
 // rather than an empty string.
 func (s *Service) notifyDocumentSkip(doc model.Document) {
+	if doc.DocType == "video" && isNoSpeechSkip(doc) && s.deferVisualSkip(doc) {
+		return
+	}
 	s.onDocumentSkipMu.RLock()
 	fn := s.onDocumentSkip
 	s.onDocumentSkipMu.RUnlock()
