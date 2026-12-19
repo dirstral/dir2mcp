@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["query"],
+  "properties": {
+    "query": {"type": "string", "minLength": 1, "maxLength": 512, "pattern": "\\S"},
+    "k": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10}
+  }
+}

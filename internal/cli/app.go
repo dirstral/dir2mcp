@@ -88,6 +88,7 @@ var commands = map[string]struct{}{
 	"support-bundle": {},
 	"service":        {},
 	"annotate":       {},
+	"share":          {},
 	"version":        {},
 }
 
@@ -633,6 +634,8 @@ func (a *App) runSimpleCommand(ctx context.Context, globalOpts globalOptions, co
 // compatibility shims, returning handled=false when command is none of them.
 func (a *App) runLegacyShimCommand(ctx context.Context, globalOpts globalOptions, command string, args []string) (int, bool) {
 	switch command {
+	case "share":
+		return a.runShare(ctx, globalOpts, args), true
 	case "ask":
 		return a.runAsk(ctx, globalOpts, args), true
 	case "search":
@@ -679,6 +682,7 @@ func (a *App) printUsage() {
 		{"print-config", "print the client config for manual setup (never prints the token for claude-code or cursor)"},
 		{"support-bundle", "collect logs + config + status into a shareable tar.gz"},
 		{"service", "auto-start the daemon at login (macOS launchd): install|uninstall|status"},
+		{"share", "check share policy or report counters: share check | share usage"},
 		{"annotate", "stage external editorial annotations: annotate import <file.jsonl> --source <name> [--key stem|rel_path|content_hash]"},
 		{"version", "print build version"},
 	}

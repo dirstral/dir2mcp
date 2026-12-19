@@ -130,6 +130,14 @@ the reason. `dir2mcp down` stops the server; `up` resumes incrementally.
   topics of each recording with their times (off by default; see
   [configuration](docs/configuration.md#media-synopsis-mediasynopsis)).
 
+## Share a collection
+
+An opt-in [search share](docs/configuration.md#search-shares-v1) lets a
+publisher authorize named consumers to search approved material. Each grant
+has an expiry, request quotas and a disclosure budget. Search multiple
+publishers through the [Dirstral coordinator](https://github.com/dirstral/dirstral-cli/tree/issue-1111-federated-shares#federated-search)
+and keep the indexes on their respective hosts.
+
 ## Connect a client
 
 Run these in the folder that `dir2mcp up` serves:

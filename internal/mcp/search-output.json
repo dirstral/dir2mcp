@@ -1,0 +1,71 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["publisher", "share", "revision", "indexing_complete", "hits"],
+  "properties": {
+    "publisher": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+    "share": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+    "revision": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+    "indexing_complete": {"type": "boolean"},
+    "hits": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["asset_id", "title", "owner", "license", "rep_type", "snippet", "span", "score"],
+        "properties": {
+          "asset_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+          "title": {"type": "string", "minLength": 1, "maxLength": 512},
+          "owner": {"type": "string", "minLength": 1, "maxLength": 512},
+          "license": {"type": "string", "minLength": 1, "maxLength": 512},
+          "rep_type": {"type": "string", "minLength": 1},
+          "snippet": {"type": "string", "minLength": 1, "maxLength": 480},
+          "score": {"type": "number"},
+          "span": {
+            "type": "object",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "required": ["kind", "start_line", "end_line"],
+                "properties": {
+                  "kind": {"const": "lines"},
+                  "derivation": {"enum": ["observed", "generated"]},
+                  "start_line": {"type": "integer", "minimum": 1},
+                  "end_line": {"type": "integer", "minimum": 1}
+                }
+              },
+              {
+                "additionalProperties": false,
+                "required": ["kind", "page"],
+                "properties": {
+                  "kind": {"const": "page"},
+                  "derivation": {"enum": ["observed", "generated"]},
+                  "page": {"type": "integer", "minimum": 1}
+                }
+              },
+              {
+                "additionalProperties": false,
+                "required": ["kind", "start_ms", "end_ms"],
+                "properties": {
+                  "kind": {"const": "time"},
+                  "derivation": {"enum": ["observed", "generated"]},
+                  "start_ms": {"type": "integer", "minimum": 0},
+                  "end_ms": {"type": "integer", "minimum": 1}
+                }
+              },
+              {
+                "additionalProperties": false,
+                "required": ["kind"],
+                "properties": {
+                  "kind": {"const": "document"},
+                  "derivation": {"enum": ["observed", "generated"]}
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
