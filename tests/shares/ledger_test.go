@@ -12,6 +12,27 @@ import (
 	"github.com/dirstral/dir2mcp/internal/shares"
 )
 
+func TestLedgerUsesExactFilesystemPath(t *testing.T) {
+	// On Windows t.TempDir supplies the drive prefix. A literal %23 and a
+	// fragment delimiter also exercise URI escaping on every platform.
+	db := filepath.Join(t.TempDir(), "usage #1 %23.db")
+	ctx := t.Context()
+	c := &shares.Consumer{ID: "desk", PerMinute: 1, Monthly: 1, MonthlyChars: 100}
+	want, err := shares.Charge(ctx, db, "p", "s", c, time.Now(), 1, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The ledger pre-creates an empty file, so existence alone is insufficient.
+	info, err := os.Stat(db)
+	if err != nil || info.Size() == 0 {
+		t.Fatalf("no SQLite data at the requested path: %v", err)
+	}
+	got, err := shares.Report(ctx, db)
+	if err != nil || len(got) != 1 || got[0] != want {
+		t.Fatalf("reopened ledger: got %+v, want [%+v], error %v", got, want, err)
+	}
+}
+
 func TestLedgerBudgetsAndRollover(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "usage #1.db")
 	ctx := t.Context()

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -42,7 +43,13 @@ func ledger(ctx context.Context, path string, readOnly bool) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	// A Windows drive belongs in the URI path (file:///D:/...), otherwise
+	// SQLite interprets the drive letter as the authority. Keep UNC slashes.
+	p := filepath.ToSlash(abs)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	uri := url.URL{Scheme: "file", Path: p}
 	dsn := uri.String() + "?_pragma=busy_timeout(5000)"
 	if readOnly {
 		return sql.Open("sqlite", dsn+"&mode=ro")
