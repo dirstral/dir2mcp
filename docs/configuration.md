@@ -861,6 +861,13 @@ Rules:
   language or silently suppress STT.
 - An extra dotted segment does not bind (`clip.notes.en.vtt`), and neither does
   the media's own extension (`clip.mp4.vtt`).
+- **A sidecar transcript lasts only as long as its sidecar.** Remove or rename
+  a sidecar, and the next scan derives the media's transcript again: STT runs,
+  or another sidecar of the media is used. The transcript taken from the removed
+  sidecar is retired with its chunks and its summary, also when STT then hears
+  no speech and the media is recorded `no_speech`. With
+  `media.sidecars.enabled: false` dir2mcp does not look for sidecars, and
+  nothing is retired.
 
 **Rendition-suffixed media** (`episode_1080p.mp4`, `episode_720p.mp4`) carries a
 suffix the sidecar usually does not (`episode.ru.vtt`). Set
