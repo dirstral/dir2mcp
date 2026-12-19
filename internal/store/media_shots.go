@@ -22,8 +22,12 @@ type VideoShotState struct {
 	FailedUnix     int64
 }
 
-// VideoShotStates lists every active, ok video document with its shot set, in
-// rel_path order.
+// A no_speech skip says nothing about the picture. No other skip may be
+// processed by the visual passes, including documents pending a policy check.
+const visualSource = `d.deleted = 0 AND d.doc_type = 'video' AND d.secret_reeval_pending = 0
+	AND (d.status = 'ok' OR (d.status = 'skipped' AND d.skip_reason = 'no_speech'))`
+
+// VideoShotStates lists every eligible video with its shot set, in rel_path order.
 func (s *SQLiteStore) VideoShotStates(ctx context.Context) ([]VideoShotState, error) {
 	db, err := s.ensureDB(ctx)
 	if err != nil {
@@ -36,7 +40,7 @@ func (s *SQLiteStore) VideoShotStates(ctx context.Context) ([]VideoShotState, er
 		       COALESCE(m.identity_json, ''), COALESCE(m.content_hash, ''), COALESCE(m.failed_unix, 0)
 		  FROM documents d
 		  LEFT JOIN media_shot_sets m ON m.doc_id = d.doc_id
-		 WHERE d.deleted = 0 AND d.doc_type = 'video' AND d.status = 'ok'
+		 WHERE `+visualSource+`
 		 ORDER BY d.rel_path ASC`)
 	if err != nil {
 		return nil, err
@@ -52,6 +56,32 @@ func (s *SQLiteStore) VideoShotStates(ctx context.Context) ([]VideoShotState, er
 		out = append(out, st)
 	}
 	return out, rows.Err()
+}
+
+// PrepareVisualOutput validates the exact revision the visual pass processed.
+// A watch event may have changed, withdrawn or deleted the video in the
+// meantime. Promoting a silent video takes place in the same transaction as
+// the first searchable visual output, so a failed insert leaves it skipped.
+// Keep the independent no-speech identity (§8.6.13) for transcript requests.
+func (t *txSQLiteStore) PrepareVisualOutput(ctx context.Context, docID int64, contentHash string) error {
+	var status, path string
+	err := t.tx.QueryRowContext(ctx, `SELECT d.status, d.rel_path FROM documents d
+		WHERE d.doc_id = ? AND d.content_hash = ? AND d.content_hash <> '' AND `+visualSource,
+		docID, contentHash).Scan(&status, &path)
+	if err != nil {
+		return fmt.Errorf("check visual source revision: %w", err)
+	}
+	if status == "ok" {
+		return nil
+	}
+	// A pre-#1151 database can still have stale outputs on a skipped row.
+	// Never reactivate those while publishing a new caption.
+	if err := retireDocumentOutputs(ctx, t.tx, path); err != nil {
+		return err
+	}
+	_, err = t.tx.ExecContext(ctx, `UPDATE documents SET status = 'ok', skip_reason = '', error_message = ''
+		WHERE doc_id = ?`, docID)
+	return err
 }
 
 // ReplaceShots stores a successful detection: the set row (failure cleared)

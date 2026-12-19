@@ -1228,6 +1228,13 @@ a reindex against a faulty backend must not erase a whole corpus (SPEC §8.9.4).
 
 ### Shot detection and keyframes
 
+Silent videos, including footage with no audio track, can still be searched.
+Shot detection runs for a video skipped solely because of `no_speech`.
+When captions or on-screen text produce searchable chunks, the document
+becomes `ok`. The stored silence verdict still applies to transcript requests.
+Shots and face boxes alone leave the video skipped. Other skipped videos and
+withheld files stay out of these passes.
+
 Shot detection (SPEC §8.10) finds where a video cuts from one camera take to the
 next. It is off by default. Shots are structure, not text: they add no search
 results of their own. Later per-shot steps (captions, on-screen text) read them.

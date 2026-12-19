@@ -465,20 +465,7 @@ func (s *Service) writeCaptionRepresentation(ctx context.Context, r *captionRun,
 		MetaJSON:    string(meta),
 		CreatedUnix: time.Now().Unix(),
 	}
-	// The representation and its chunks are written in one transaction, so a
-	// change of identity replaces the captions of a video in one step.
-	err = s.repGen.store.WithTx(ctx, func(tx model.RepresentationStore) error {
-		repID, upsertErr := tx.UpsertRepresentation(ctx, rep)
-		if upsertErr != nil {
-			return fmt.Errorf("upsert caption representation: %w", upsertErr)
-		}
-		return s.repGen.upsertChunksForRepresentationWithStore(ctx, tx, repID, "text", segments, quarantineDecision{})
-	})
-	if err != nil {
-		return err
-	}
-	s.addRepresentations(1)
-	return nil
+	return s.publishVisualOutput(ctx, state, rep, segments)
 }
 
 // captionSegments builds one chunk segment for each shot whose answer gives a
